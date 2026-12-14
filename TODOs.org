@@ -2131,6 +2131,9 @@ records this rule; CONVENTIONS.md §22 wording needs the same edit as the code.
   prompt headings carry TODO states, #175/#120 bold model prefix + =:MODEL:=
   property, #176/#150 CANCELLED on a killed prompt, #177/#126 steering port,
   #179/#132 transcript tamper validation + index dir, #180 dev-refresh live buffers,
-  #181/#134 split windows per chat, #182/#151 Opencode V2 provider.
+  #181/#134 split windows per chat.  #182/#151 Opencode V2 provider: CLOSED
+  2026-12-14 by live smoke — V2 is the default =opencode= (channel
+  =opencode2-bin= claims the plain name) and the existing entry works on it
+  unchanged; see AI-REVIEW.org "OpenCode V2 is the default =opencode=".
 - #127 is CLOSED by this handoff commit: the Arc 4 / Arc 5 pile is in, as ordered.
 

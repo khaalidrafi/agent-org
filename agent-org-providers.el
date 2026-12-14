@@ -76,6 +76,25 @@
          :name "Qoder"
          :command '("qoder" "--acp")
          :environment #'agent-org-qoder-environment)
+   ;; OpenCode fronts many vendors' models, so pin nothing -- the account's
+   ;; own default is the honest start.  The `opencode' NAME is V2 now on
+   ;; every machine installing the channel: sensible-packages
+   ;; `opencode2-bin' claims plain `bin/opencode' (v1 retired,
+   ;; `opencode-bin' a deprecated alias that installs V2).  LIVE SMOKE
+   ;; 2026-12-14 (opencode 2.5.1, the npm @opencode/cli-linux-x64 tarball
+   ;; the package installs, driven off-Guix with no prompt -- nothing
+   ;; spent): `opencode acp' answered `initialize' with protocolVersion 1,
+   ;; loadSession t, sessionCapabilities (additionalDirectories, close,
+   ;; delete, fork, list, resume), promptCapabilities (embeddedContext,
+   ;; image), mcpCapabilities (http t, sse nil), ONE authMethod
+   ;; (terminal `opencode auth login' -- the CLI's own store, so nothing
+   ;; is exported), and _meta.steering.supported t, a vendor hint read
+   ;; by nothing here (same law as omp).  `session/new' answered a
+   ;; sessionId plus a `model' select configOption (currentValue
+   ;; "opencode/big-pickle"), and `session/close' an empty result.  The
+   ;; major bump changed none of that: the command shape stays
+   ;; ("opencode" "acp"), superseding the v1 1.18.29 evidence recorded
+   ;; in AI-REVIEW.org.
    (list :id 'opencode
          :name "OpenCode"
          :command '("opencode" "acp")
