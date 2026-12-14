@@ -661,10 +661,11 @@ one of the two `C-c C-<letter>` slots Org 9.7.11 leaves empty (`C-c C-c` =
 `org-ctrl-c-ctrl-c`, the only gesture Org offers for refreshing a clocktable or
 editing a block; `C-c C-m` PARSES as `C-c RET` = `org-ctrl-c-ret`) — then moved
 to `C-c a` on 2026-10-11, one keystroke shorter, which `org-mode-map` also
-leaves free.  So all fifteen verbs live in one sub-map on `C-c a` — `s` send,
+leaves free.  So all seventeen verbs live in one sub-map on `C-c a` — `s` send,
 `k` cancel, `l` lite, `m` model, `q` queue goto, `r` resume, `a` add, `d`
 delete, `e` enqueue, `n` prepend, `x` remove, `v` list, `i` interrupt-and-send,
-`Q` restore, `c` clock display — and the monitor's refresh is `C-c a g`.  The
+`Q` restore, `c` clock display, `S` steer, `R` interrupt-and-resume — and the
+monitor's refresh is `C-c a g`.  The
 structural guards above are the deliberate exceptions: they are asserted to sit
 on a REAL Org binding, because taking those over is the point.
 `test-agent-org-mode-map-shadows-no-org-binding` measures the whole rule against
@@ -981,19 +982,18 @@ is the chat buffer's frozen body — `point-min` to `agent-org-buffer--render-en
   keep every superseded state of every call — a different document from the
   chat that produced it.  Mirroring keeps one renderer, which is the same rule
   §9 states for replay: never add a second paint path.
-* **Boundaries only, never the render path.** `agent-org-buffer-transcribe` is
-  called by `agent-org--session-ready`, `agent-org--send-turn` (before the
-  request, and in both callbacks), `agent-org-cancel-turn`,
-  `agent-org--sync-title`, `agent-org--forget-session` and
-  `agent-org--queue-refresh` — the last because a queued prompt that never
-  reaches a turn boundary (the user quits Emacs mid-turn) is otherwise lost,
-  and no other writer has ever seen it.  It is *not* called
-  by `agent-org-buffer-append-chunk`, `--redraw-drawer` or `insert-tool`, so
-  twenty chunks of an answer cost zero writes and a slow disk cannot stall a
-  stream.  `test-agent-org-transcript-costs-writes-per-turn-not-per-chunk`
-  pins that count at exactly 2.
-* **`agent-org-transcript-sync` forces a boundary on demand.**  A mirror
-  refreshed only at boundaries means a chat idle since a rendering change keeps
+* **Exit only, never a turn boundary or the render path.**
+  `agent-org-buffer-transcribe` is called ONLY when the chat exits:
+  `agent-org--forget-session` (`kill-buffer-hook`) and
+  `agent-org--transcribe-on-emacs-exit` (`kill-emacs-hook`), plus the manual
+  `agent-org-transcript-sync` command.  No turn boundary, queue mutation,
+  title sync or render site writes — a whole turn costs zero whole-file writes
+  and a slow disk cannot stall a stream.  The exit write still captures queued
+  prompts and the last answer before the chat closes (a queued prompt exists in
+  no replay and no agent memory).  `test-agent-org-transcript-costs-writes-per-turn-not-per-chunk`
+  pins the turn at 0 writes and the kill at 1.
+* **`agent-org-transcript-sync` forces an exit write on demand.**  A mirror
+  refreshed only on exit means a chat idle since a rendering change keeps
   a file in the OLDER shape — the newest features show in the buffer but not in
   its file.  The command rebuilds the metadata block (`agent-org-buffer-refresh-metadata`)
   then writes through the FORCE path of `agent-org-buffer-transcribe`, which
@@ -1404,12 +1404,13 @@ through it, so a second place that read the variable would be a second rule.
 
 1. **No transcript write — while a queued prompt is not waiting.**
    `agent-org-lite-mode` says the whole of it; the rule is
-   `agent-org-buffer-transcribe`.  A whole-file write of 3–15 ms at every turn
-   boundary buys a MIRROR of history the agent can replay by itself.  A queued
+   `agent-org-buffer-transcribe`.  Writes happen only when the chat exits
+   (§14), so a lite session writes nothing on a normal exit: the file is a
+   MIRROR of history the agent can replay by itself.  A queued
    prompt is *not* in any replay, in no `* PROMPT` heading and in no agent
-   memory (§17), so a lite session writes its file exactly while `:queued` is
-   non-nil and stops the moment the queue drains.  "Never" would have been the
-   cheaper rule and would have thrown away the one piece of the queue that
+   memory (§17), so a lite session's exit write fires exactly while `:queued`
+   is non-nil and is skipped once the queue drains.  "Never" would have been
+   the cheaper rule and would have thrown away the one piece of the queue that
    exists nowhere else.
 2. **No undo records.**  `agent-org-buffer--record-undo-p` is the one gate,
    read by `agent-org-mode` (which seeds `buffer-undo-list`), by

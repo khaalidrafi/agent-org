@@ -224,8 +224,10 @@ emacs -Q --batch \
   heading, nil elsewhere — which also suppresses which-func's imenu fallback).
   §7.
 - The transcript is a MIRROR of the buffer (point-min to `--render-end'),
-  written ONLY at turn boundaries by `agent-org-buffer-transcribe' — never from
-  a render site (90–170 ms per turn vs two 3–15 ms writes).  Per-project
+  written ONLY on EXIT — `agent-org--forget-session' (`kill-buffer-hook') and
+  `agent-org--transcribe-on-emacs-exit' (`kill-emacs-hook') — and by the manual
+  `agent-org-transcript-sync' command; NEVER at turn boundaries or from a
+  render site (a whole turn is 0 writes; the exit write is 3–15 ms).  Per-project
   `.agent-org/sid-<id>.org' with the wire id sanitized to `[A-Za-z0-9._-]';
   a `file-error' is a `message', never a broken turn; `write-region' VISIT
   stays nil or `C-x s' would save a draft into the transcript.  §14.
@@ -342,10 +344,10 @@ emacs -Q --batch \
   buffer -- `C-c C-c' was stealing `org-ctrl-c-ctrl-c', the only gesture Org
   offers for refreshing a clocktable or editing a block, both of which a chat
   contains), and moved to `C-c a' on 2026-10-11 because it is one keystroke
-  shorter.  All fifteen verbs live in ONE sub-map there (s = send, k = cancel,
+  shorter.  All seventeen verbs live in ONE sub-map there (s = send, k = cancel,
   i = interrupt-and-send, l = lite, m = model, q = queue goto, Q = restore, r =
   resume, a = add, d = delete, e = enqueue, n = prepend, x = remove, v = list, c
-  = clock display) and the monitor refreshes on `C-c a g'.  COST, not controlled by the package:
+  = clock display, S = steer, R = interrupt-and-resume) and the monitor refreshes on `C-c a g'.  COST, not controlled by the package:
   in the user's own config the GLOBAL `C-c a' is gptel's prefix (20 bindings),
   and a minor-mode map outranks the global map, so gptel is unreachable from a
   chat buffer.

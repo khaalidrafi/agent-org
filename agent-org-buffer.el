@@ -1458,7 +1458,9 @@ that arrives with none."
 (declare-function agent-org-cancel-turn "agent-org" ())
 (declare-function agent-org-queue-prepend "agent-org" (text))
 (declare-function agent-org-interrupt-and-send "agent-org" ())
+(declare-function agent-org-interrupt-and-resume "agent-org" ())
 (declare-function agent-org-queue-restore "agent-org" ())
+(declare-function agent-org-steer "agent-org" (&optional prompt))
 
 ;;;; Status updates
 
@@ -1562,12 +1564,25 @@ whatever it already said -- never a word the buffer does not know."
       ('error (agent-org-buffer--keyword-set-word words nil 2))
       (_ nil))))
 
-(defun agent-org-buffer--set-exchange-keyword (buffer word)
+(defun agent-org-buffer--done-word-p (word)
+  "Non-nil when WORD is one of the prompt set's DONE words (after the `|').
+`agent-org-buffer--set-exchange-keyword' uses this to refuse downgrading a
+terminal word (CANCELLED, ERROR) back to RESPONDED on a second boundary call."
+  (let* ((words agent-org-prompt-todo-keywords)
+         (bar (seq-position words "|" #'equal)))
+    (and bar (member word (seq-drop words (1+ bar))) t)))
+
+(defun agent-org-buffer--set-exchange-keyword (buffer word &optional avoid-done-p)
   "Rewrite the current exchange heading's word to WORD, touching nothing else.
 One word on one line: the replaced region is between the heading's stars and
 the space after the word, so the prompt text, the answer under it and every
 drawer of the turn stay exactly where they are.  A heading with no word yet (an
 older transcript, a prompt rendered before this existed) gets WORD INSERTED.
+
+AVOID-DONE-P skips the edit when the heading already wears one of the prompt
+set's DONE words (CANCELLED, ERROR): `agent-org-buffer-end-agent-turn' passes
+t so a second boundary call cannot turn a cancelled or failed turn back into
+RESPONDED.
 
 No-op when WORD is nil, when no exchange is open, and when the heading is not a
 prompt (`agent-org-buffer--prompt-word-p') -- that flag is what keeps a status
@@ -1604,7 +1619,9 @@ AGENTS.md)."
                      ;; retires, and the inserted text carries its own space,
                      ;; so excluding it would leave `* RESPONDED  Do it?'
                      (to (+ heading (if old (1+ (match-end 1)) stars-end))))
-                (unless (equal old word)
+                (unless (or (equal old word)
+                            (and avoid-done-p old
+                                 (agent-org-buffer--done-word-p old)))
                   (let ((inhibit-read-only t))
                     (save-excursion
                       (delete-region from to)
@@ -1767,6 +1784,11 @@ rebind every buffer immediately."
     (define-key send-map (kbd "n") #'agent-org-queue-prepend)
     (define-key send-map (kbd "i") #'agent-org-interrupt-and-send)
     (define-key send-map (kbd "Q") #'agent-org-queue-restore)
+    ;; steering (shift-s beside send) injects a mid-turn message where the
+    ;; agent supports it, else stops the turn and sends; shift-r beside
+    ;; queue-resume stops the turn and sends the next queued prompt at once.
+    (define-key send-map (kbd "S") #'agent-org-steer)
+    (define-key send-map (kbd "R") #'agent-org-interrupt-and-resume)
     ;; the clock display is on by default, so the key is the WAY OUT of it and
     ;; the way back -- `c' because it names the thing and sits with no queue verb
     (define-key send-map (kbd "c") #'agent-org-clock-display)
@@ -3605,6 +3627,11 @@ across pairs."
             (move-marker (setq-local agent-org-buffer--turn-anchor
                                      (make-marker))
                          beg)
+            ;; advance with text inserted AT the heading start: a metadata
+            ;; rebuild deletes down to the first heading and reinserts at
+            ;; point-min, which collapses a nil-insertion marker to position 1
+            ;; and detaches it from the heading the exchange-word update reads
+            (set-marker-insertion-type agent-org-buffer--turn-anchor t)
             (setq agent-org-buffer--prompt-word-p t))
           (setq agent-org-buffer--awaiting-answer-p t
                 ;; spent by `agent-org-buffer--close-response-clock' at the next
@@ -3734,6 +3761,7 @@ branch never runs, so the board is never cleared a second time mid-turn."
   (insert "* Agent\n\n")
   (move-marker (setq agent-org-buffer--turn-anchor (make-marker))
                (line-beginning-position))
+  (set-marker-insertion-type agent-org-buffer--turn-anchor t)
   ;; NOT a prompt: `* Agent' is an answer with no question, so no status write
   ;; may put a prompt-set word on it (see `--prompt-word-p').
   (setq agent-org-buffer--prompt-word-p nil
@@ -4545,23 +4573,27 @@ nothing under it is deleted rather than left as a heading claiming an answer."
           (agent-org-buffer--close-parts buffer)
           (setq agent-org-buffer--streaming-p nil
                 agent-org-buffer--stream-start nil))
+        ;; The exchange's own word settles at EVERY boundary, streaming or not:
+        ;; REPLAY runs these primitives with no per-turn status events and a
+        ;; prompt with no answer still ends its turn here, so if only
+        ;; `set-status' wrote words those prompts would sit claiming to still
+        ;; be waiting.  A live turn then OVERLAYS this with whatever the bar
+        ;; says -- CANCELLED and ERROR arrive after the boundary, in that
+        ;; order -- and AVOID-DONE-P keeps a second boundary call (e.g.
+        ;; `begin-exchange' closing an already cancelled turn) from turning
+        ;; CANCELLED or ERROR back into RESPONDED.
+        (agent-org-buffer--set-exchange-keyword
+         buffer
+         (agent-org-buffer--keyword-set-word agent-org-prompt-todo-keywords
+                                             nil 0)
+         t)
         ;; The response clock closes at EVERY boundary, streaming or not:
         ;; a tool-only turn answered in 90 seconds measured just as well as
         ;; a paragraph, and a cancelled turn's elapsed time is the number
         ;; the user wanted when they asked for a killable session.  Outside
         ;; the `when' above so a late second call still finds the stamp
         ;; spent rather than a second clock.
-        (agent-org-buffer--close-response-clock)
-        ;; The exchange's own word settles here too, for the same reason the
-        ;; clock is not left to the status path: REPLAY runs these primitives
-        ;; with no per-turn status events, so if only `set-status' wrote words
-        ;; every restored prompt would sit in the transcript claiming to still
-        ;; be waiting.  A live turn then OVERLAYS this with whatever the bar
-        ;; says -- CANCELLED and ERROR arrive after the boundary, in that order.
-        (agent-org-buffer--set-exchange-keyword
-         buffer
-         (agent-org-buffer--keyword-set-word agent-org-prompt-todo-keywords
-                                             nil 0))))
+        (agent-org-buffer--close-response-clock))
     ;; The seconds the boundary just filed go on screen HERE, not in a hook on
     ;; each clock write: one pass over the headings per turn, after every drawer
     ;; of the turn exists, is the whole cost.  Lite mode (§19) is the first gate
@@ -4569,7 +4601,33 @@ nothing under it is deleted rather than left as a heading claiming an answer."
     ;; the per-turn work lite exists to refuse; a chat with the mode off is the
     ;; user's own choice and stays untouched.
     (when (and agent-org-clock-display-mode (not (agent-org-lite-p buffer)))
-      (agent-org-clock--draw))))
+      (agent-org-clock--draw)))))
+
+(defun agent-org-buffer-insert-steer (buffer text)
+  "Record steered prompt TEXT inside BUFFER's live exchange.
+A steer is injected into the running turn rather than opening an exchange of
+its own, so it is written as a `[steer]' line at the end of the answer stream:
+visible to the reader and mirrored into the transcript at the next boundary.
+The pending markdown line is flushed first so the steer lands after the text
+that arrived before it (and a code fence cannot swallow it); TEXT passes
+through `agent-org-buffer--response-safe-lines', so it can neither start a
+headline nor close a block."
+  (when (and text (not (string-empty-p (string-trim text))))
+    (with-current-buffer buffer
+      (save-excursion
+        (agent-org-buffer--markdown-flush-here)
+        (agent-org-buffer--ensure-response-part buffer)
+        (let ((inhibit-read-only t))
+          (goto-char (agent-org-buffer--text-end))
+          (unless (bolp) (insert "\n"))
+          (let ((beg (point)))
+            (insert (mapconcat #'identity
+                               (agent-org-buffer--response-safe-lines
+                                (concat "[steer] " (string-trim text)))
+                               "\n"))
+            (unless (bolp) (insert "\n"))
+            (agent-org-buffer--protect beg (point))
+            (agent-org-buffer--advance-text-end (point))))))))
 
 (defun agent-org-buffer-append-chunk (buffer text session)
   "Append TEXT chunk from agent into BUFFER.
@@ -5410,10 +5468,10 @@ the transcripts report as a chat with no turns."
 
 (defvar-local agent-org-buffer--transcript-cache nil
   "The exact text last written to this buffer's transcript file.
-A boundary can fire with nothing new — a repeated title push, a second
-Ready, a usage update that changed the header but not the conversation —
-and the write is a whole-file `write-region'.  Comparing against what was
-last put there skips those, and keeps the file's mtime honest: an
+An exit write can fire with nothing new — a session that sat idle since
+the last write, where only the header changed — and the write is a
+whole-file `write-region'.  Comparing against what was last put there
+skips those, and keeps the file's mtime honest: an
 untouched transcript does not look like it was edited.")
 
 (defun agent-org-buffer--transcript-text ()
@@ -5445,9 +5503,11 @@ typing\".  The metadata block is inside that range; the queue block is not,
 and `agent-org-buffer-transcribe' adds it, because a prompt the user sent
 into a busy session is neither conversation yet nor a draft.
 
-Called from turn boundaries and from the queue's own mutations (see
-agent-org.el), never from a render site: twenty chunks of an answer cost
-no writes, so a slow disk cannot stall a stream.  No-op with
+Called ONLY when the chat exits — the `kill-buffer-hook'
+(`agent-org--forget-session') and `kill-emacs-hook' flush — and by the
+manual `agent-org-transcript-sync' command; never from a render site or a
+turn boundary, so twenty chunks of an answer cost no writes and a slow
+disk cannot stall a stream.  No-op with
 `agent-org-transcribe' nil, or before the agent has given the session an
 id.
 
@@ -5460,8 +5520,8 @@ the renderer's own output, so the file shows the same `* TODO'
 headlines the chat shows, in the same order, and
 `agent-org-buffer-transcript-queue' reads them back with the same parser.
 
-LITE is the third gate, and it is not \"no file\": a lite session writes its
-file while `:queued' is non-nil and stops the moment the queue drains.  The
+LITE is the third gate, and it is not \"no file\": a lite session's exit
+write fires while `:queued' is non-nil and skips once the queue drains.  The
 queue is the one piece of conversation text that exists NOWHERE ELSE — it was
 never sent, so it is in no `session/load' replay and in no `* PROMPT' heading
 (see `agent-org-buffer-transcript-queue') — so dropping it to save a 3–15 ms

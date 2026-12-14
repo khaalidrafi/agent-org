@@ -2333,7 +2333,8 @@ place only when the key already exists, so a session missing
                         :loading nil :replay nil :replay-timer nil
                         :replay-session-id nil :replay-response nil
                         :replay-deadline nil :pending-prompts nil
-                        :lists-sessions nil :title-seeked nil)))
+                        :lists-sessions nil :title-seeked nil
+                        :supports-steering nil)))
     (agent-org--register-session session)
     (agent-org-buffer-set-session buf session)
     (cons buf session)))
@@ -2670,14 +2671,12 @@ drained turn streams is untouched."
       (with-current-buffer buf
         (should (agent-org-buffer--open-prompt-p))
         ;; three exchange headings and ONE persistent box.  The words show
-        ;; the state each heading was left in: "one" was drained straight into
-        ;; the next turn, so its mirror never saw a Ready between the two and
-        ;; it stayed `RESPONDING'; "two" and "three" ended their turns before
-        ;; the next state and mirror `RESPONDED'.  (Whether a turn billed by a
-        ;; later drain should shut its word is a design question -- the word
-        ;; mirrors the header line, and the header line never went Ready.)
+        ;; the state each heading was left in: "one" was answered and its
+        ;; boundary settled it as `RESPONDED'; "two" and "three" ended their
+        ;; turns the same way.  (A later drain can overlay its own state word
+        ;; on its own heading, never on the previous exchange's.)
         (should (= 1 (ao--count-substrings "* PROMPT")))
-        (should (= 1 (ao--count-substrings "* RESPONDING one")))
+        (should (= 1 (ao--count-substrings "* RESPONDED one")))
         (should (= 1 (ao--count-substrings "* RESPONDED two")))
         (should (= 1 (ao--count-substrings "* RESPONDED three")))
         (should (eq 'ready (plist-get agent-org-buffer--status :state)))))
@@ -3815,6 +3814,241 @@ be answered NOW cannot ride on the drain."
         (should (= 3 (length sent)))))
     (kill-buffer buf)))
 
+(ert-deftest test-agent-org-initialize-records-steering-support ()
+  "The initialize response's `_meta.steering.supported' is stored on the session.
+The flag is a vendor extension (opencode advertises it), so it is read from
+the top-level `_meta' once, at handshake, and only `t' counts.  A missing or
+false hint leaves the session on the standard path."
+  (let* ((pair (ao--make-test-session "steer-init"))
+         (session (cdr pair))
+         (sent nil))
+    (cl-letf (((symbol-function 'acp-send-request)
+               (lambda (&rest kw) (push kw sent))))
+      (agent-org--initialize session (lambda (_resp) nil))
+      (funcall (plist-get (car sent) :on-success)
+               '((_meta . ((steering . ((supported . t)))))))
+      (should (eq t (plist-get session :supports-steering)))
+      (funcall (plist-get (car sent) :on-success)
+               '((agentCapabilities . ((loadSession . t)))))
+      (should-not (plist-get session :supports-steering)))
+    (kill-buffer (car pair))))
+
+(ert-deftest test-agent-org-steer-idle-sends-as-a-normal-turn ()
+  "With no turn running, `agent-org-steer' is just a send.
+It records the prompt in the input history, opens its exchange and sends one
+`session/prompt' request -- never `_session/steering'."
+  (let* ((pair (ao--make-test-session "steer-idle"))
+         (buf (car pair))
+         (session (cdr pair))
+         (sent nil))
+    (cl-letf (((symbol-function 'acp-send-request)
+               (lambda (&rest kw) (push kw sent)))
+              ((symbol-function 'acp-make-session-prompt-request)
+               (lambda (&rest a) (plist-get a :prompt))))
+      (with-current-buffer buf
+        (agent-org-buffer-insert-prompt buf)
+        (agent-org-steer "go left")
+        (should (= 1 (length sent)))
+        (should (equal "go left"
+                       (map-elt (car (plist-get (car sent) :request)) 'text)))
+        (should (equal '("go left") agent-org--input-history))
+        (should (eq 'streaming
+                    (plist-get agent-org-buffer--status :state)))
+        (should (plist-get session :streaming))
+        (should (= 1 (ao--count-substrings "* RESPONDING go left")))))
+    (kill-buffer buf)))
+
+(ert-deftest test-agent-org-steer-supported-injects-into-live-turn ()
+  "A steering-capable agent gets `_session/steering' instead of a cancel.
+The request carries the user's content blocks and opts into
+`idleBehavior: promptRequired'.  An `injected' answer records the steered
+prompt in the live exchange as a `[steer]' line, keeps the turn streaming and
+opens no second exchange."
+  (let* ((pair (ao--make-test-session "steer-inject"))
+         (buf (car pair))
+         (session (cdr pair))
+         (sent nil)
+         (acp-mock-notifications nil))
+    (setf (plist-get session :supports-steering) t)
+    (cl-letf (((symbol-function 'acp-send-request)
+               (lambda (&rest kw) (push kw sent)))
+              ((symbol-function 'acp-make-session-prompt-request)
+               (lambda (&rest a) (plist-get a :prompt))))
+      (with-current-buffer buf
+        (agent-org-buffer-insert-prompt buf)
+        (ao--type "long task")
+        (agent-org-send)
+        (should (plist-get session :streaming))
+        (ao--type "actually do X")
+        (agent-org-steer)
+        (should (= 2 (length sent)))
+        (let* ((kw (car sent))
+               (req (plist-get kw :request)))
+          (should (equal "_session/steering" (map-elt req ':method)))
+          (let* ((params (map-elt req ':params))
+                 (blocks (append (map-elt params 'prompt) nil)))
+            (should (equal "sid-test" (map-elt params 'sessionId)))
+            (should (equal "actually do X" (map-elt (car blocks) 'text)))
+            (should (equal "promptRequired"
+                           (map-nested-elt params
+                                           '(_meta steering idleBehavior)))))
+          (should-not acp-mock-notifications)
+          (funcall (plist-get kw :on-success)
+                   '((outcome . "injected")))
+          (should (plist-get session :streaming))
+          (should (string-match-p "\\[steer\\] actually do X"
+                                  (buffer-string)))
+          (should (= 1 (ao--count-substrings "* RESPONDING long task")))
+          (should (= 1 (ao--count-substrings "* RESPONDING"))))))
+    (kill-buffer buf)))
+
+(ert-deftest test-agent-org-steer-unsupported-cancels-then-sends ()
+  "An agent without steering falls back to the standard cancel + new prompt.
+The old exchange keeps its CANCELLED word, the steered prompt becomes its own
+exchange and goes out as a normal `session/prompt' -- no `_session/steering'
+is sent."
+  (let* ((pair (ao--make-test-session "steer-fallback"))
+         (buf (car pair))
+         (session (cdr pair))
+         (sent nil)
+         (acp-mock-notifications nil))
+    (cl-letf (((symbol-function 'acp-send-request)
+               (lambda (&rest kw) (push kw sent)))
+              ((symbol-function 'acp-make-session-prompt-request)
+               (lambda (&rest a) (plist-get a :prompt))))
+      (with-current-buffer buf
+        (agent-org-buffer-insert-prompt buf)
+        (ao--type "long task")
+        (agent-org-send)
+        (agent-org-steer "change course")
+        (should (= 2 (length sent)))
+        (should (seq-find (lambda (n) (equal "session/cancel"
+                                             (map-elt n ':method)))
+                          acp-mock-notifications))
+        (should (equal "change course"
+                       (map-elt (car (plist-get (car sent) :request)) 'text)))
+        (should (plist-get session :streaming))
+        (should (= 1 (ao--count-substrings "* CANCELLED long task")))
+        (should (= 1 (ao--count-substrings "* RESPONDING change course")))))
+    (kill-buffer buf)))
+
+(ert-deftest test-agent-org-steer-declined-cancels-running-turn ()
+  "A declined or failed steer stops the running turn.
+An agent answering an unknown outcome must not be left working in a direction
+the user believes they corrected; the client cancels the turn with
+`session/cancel' and marks it CANCELLED."
+  (let* ((pair (ao--make-test-session "steer-decline"))
+         (buf (car pair))
+         (session (cdr pair))
+         (sent nil)
+         (acp-mock-notifications nil))
+    (setf (plist-get session :supports-steering) t)
+    (cl-letf (((symbol-function 'acp-send-request)
+               (lambda (&rest kw) (push kw sent)))
+              ((symbol-function 'acp-make-session-prompt-request)
+               (lambda (&rest a) (plist-get a :prompt))))
+      (with-current-buffer buf
+        (agent-org-buffer-insert-prompt buf)
+        (ao--type "long task")
+        (agent-org-send)
+        (agent-org-steer "change course")
+        (funcall (plist-get (car sent) :on-success)
+                 '((outcome . "failed")))
+        (should (seq-find (lambda (n) (equal "session/cancel"
+                                             (map-elt n ':method)))
+                          acp-mock-notifications))
+        (should-not (plist-get session :streaming))
+        (should (eq 'ready (plist-get agent-org-buffer--status :state)))
+        (should (equal "turn cancelled"
+                       (plist-get agent-org-buffer--status :note)))
+        (should (= 1 (ao--count-substrings "* CANCELLED long task")))))
+    (kill-buffer buf)))
+
+(ert-deftest test-agent-org-interrupt-and-resume-cancels-then-sends-queued ()
+  "Stop the running turn and send the next queued prompt in one gesture.
+`agent-org-cancel-turn' holds the queue back on purpose; this command is the
+explicit way to cancel and then drain the head prompt, which becomes its own
+exchange while the rest stay waiting."
+  (let* ((pair (ao--make-test-session "int-resume"))
+         (buf (car pair))
+         (session (cdr pair))
+         (sent nil)
+         (acp-mock-notifications nil))
+    (cl-letf (((symbol-function 'acp-send-request)
+               (lambda (&rest kw) (push kw sent)))
+              ((symbol-function 'acp-make-session-prompt-request)
+               (lambda (&rest a) (plist-get a :prompt))))
+      (with-current-buffer buf
+        (agent-org-buffer-insert-prompt buf)
+        (ao--type "running")
+        (agent-org-send)
+        (ao--type "queued one")
+        (agent-org-send)
+        (ao--type "queued two")
+        (agent-org-send)
+        (agent-org-interrupt-and-resume)
+        (should (seq-find (lambda (n) (equal "session/cancel"
+                                             (map-elt n ':method)))
+                          acp-mock-notifications))
+        (should (= 2 (length sent)))
+        (should (equal "queued one"
+                       (map-elt (car (plist-get (car sent) :request)) 'text)))
+        (should (equal '("queued two")
+                       (plist-get session :pending-prompts)))
+        (should (plist-get session :streaming))
+        (should (= 1 (ao--count-substrings "* CANCELLED running")))
+        (should (= 1 (ao--count-substrings "* RESPONDING queued one")))))
+    (kill-buffer buf)))
+
+(ert-deftest test-agent-org-interrupt-and-resume-idle-sends-queued-prompt ()
+  "Idle, `agent-org-interrupt-and-resume' is `agent-org-queue-resume'.
+There is no turn to interrupt, so no cancel goes out; the head prompt is
+drained as a normal turn and the rest stay queued."
+  (let* ((pair (ao--queued '("one" "two")))
+         (buf (car pair))
+         (session (cdr pair))
+         (sent nil)
+         (acp-mock-notifications nil))
+    (cl-letf (((symbol-function 'acp-send-request)
+               (lambda (&rest kw) (push kw sent)))
+              ((symbol-function 'acp-make-session-prompt-request)
+               (lambda (&rest a) (plist-get a :prompt))))
+      (with-current-buffer buf
+        (agent-org-interrupt-and-resume)
+        (should-not acp-mock-notifications)
+        (should (= 1 (length sent)))
+        (should (equal "one"
+                       (map-elt (car (plist-get (car sent) :request)) 'text)))
+        (should (equal '("two")
+                       (plist-get session :pending-prompts)))
+        (should (plist-get session :streaming))))
+    (kill-buffer buf)))
+
+(ert-deftest test-agent-org-interrupt-and-resume-refuses-an-empty-queue ()
+  "With nothing queued there is nothing to resume, and a refused command does
+not cancel a running turn."
+  (let* ((pair (ao--make-test-session "int-resume-empty"))
+         (buf (car pair))
+         (session (cdr pair))
+         (sent nil)
+         (acp-mock-notifications nil))
+    (cl-letf (((symbol-function 'acp-send-request)
+               (lambda (&rest kw) (push kw sent)))
+              ((symbol-function 'acp-make-session-prompt-request)
+               (lambda (&rest a) (plist-get a :prompt))))
+      (with-current-buffer buf
+        (should-error (agent-org-interrupt-and-resume) :type 'user-error))
+      (should-not acp-mock-notifications)
+      (with-current-buffer buf
+        (agent-org-buffer-insert-prompt buf)
+        (ao--type "running")
+        (agent-org-send)
+        (should-error (agent-org-interrupt-and-resume) :type 'user-error)
+        (should-not acp-mock-notifications)
+        (should (plist-get session :streaming))
+        (should (= 1 (length sent)))))
+    (kill-buffer buf)))
+
 (ert-deftest test-agent-org-queue-keys-are-bound-in-the-chat ()
   "One pager, one surface: every queue command is bound in the chat itself.
 Every one of them sits under the `C-c a' prefix, the only `C-c C-<letter>'
@@ -3855,6 +4089,12 @@ buffer for a list the chat already shows."
               (lookup-key agent-org-mode-map (kbd "C-c a i"))))
   (should (eq #'agent-org-queue-restore
               (lookup-key agent-org-mode-map (kbd "C-c a Q"))))
+  ;; steering (shift-s beside send) and interrupt-then-resume (shift-r beside
+  ;; queue-resume)
+  (should (eq #'agent-org-steer
+              (lookup-key agent-org-mode-map (kbd "C-c a S"))))
+  (should (eq #'agent-org-interrupt-and-resume
+              (lookup-key agent-org-mode-map (kbd "C-c a R"))))
   ;; `[(meta up)]' and not `(kbd "M-UP")': the kbd parser wants ONE character
   ;; after a modifier, so it raises at LOAD time on the two-letter "UP"
   (should (eq #'agent-org-buffer-queue-move-up
@@ -4028,6 +4268,8 @@ must not lose the fifty-fifth."
         (setf (plist-get session :pending-prompts) prompts)
         (agent-org--queue-refresh session buf)
         (with-current-buffer buf
+          ;; the exit mirror is forced so the file can be read mid-test
+          (agent-org-buffer-transcribe buf t)
           (should (= 55 (length (agent-org-buffer-queue-parse buf))))
           (should-not (string-match-p "more)" (buffer-string)))
           (should (equal prompts
@@ -4149,10 +4391,9 @@ Port of `agent-shell-prompt-queue-resume' (agent-shell-prompt-queue.el:370)."
         (agent-org-queue-resume)
         (should (equal '("one") (ao--sent-texts sent)))
         (should (equal '("two") (plist-get session :pending-prompts)))
-        ;; the resumed prompt is an exchange now; this stub client never
-        ;; raised a streaming status, so its heading still wears the word a
-        ;; sent-but-unanswered prompt gets: `PROMPT'
-        (should (string-match-p "^\\* PROMPT one$" (buffer-string)))
+        ;; the resumed prompt is an exchange now, streaming: its heading
+        ;; mirrors the header line's state word `RESPONDING'
+        (should (string-match-p "^\\* RESPONDING one$" (buffer-string)))
         ;; the survivor is the head of the queue again, so its word says NEXT
         (should (string-match-p "^\\* NEXT two$" (buffer-string)))))
     (kill-buffer buf)))
@@ -7715,27 +7956,29 @@ being measured here is what the transcript writer does."
   "A session's transcript is one file, named by its ACP id.
 The id is the only fact that survives a rename, a title change and a
 restart, so it is what maps a file to a session.  A chat with no turn yet
-still gets the file: it carries the =:PROPERTIES:= drawer — including that
-same id as Org's =:ID:=, which is what makes the transcript an
-=id:=-linkable document — and the first thing in it is the header, not a
-conversation."
+still gets a file once it closes (the exit write): it carries the
+=:PROPERTIES:= drawer — including that same id as Org's =:ID:=, which is
+what makes the transcript an =id:=-linkable document — and the first
+thing in it is the header, not a conversation."
   (ert-with-temp-directory temp-dir
     (ao--transcript-in temp-dir
       (ao--capture-wire
         (let ((buf (ao--chat-on-model "qmodel-large" "QModel Large" "sid-42")))
+          ;; the file appears on exit, and killing this buffer IS the exit
+          (kill-buffer buf)
           (should (equal '("sid-42.org") (ao--transcript-files temp-dir)))
           (let ((text (ao--transcript-text temp-dir "sid-42")))
             (should (string-match-p "^:ID: sid-42$" text))
             (should (string-match-p "^#\\+TITLE: " text))
             ;; the live type-ahead box is not conversation yet
-            (should-not (string-match-p "^\\* PROMPT$" text)))
-          (kill-buffer buf))))))
+            (should-not (string-match-p "^\\* PROMPT$" text))))))))
 
 (ert-deftest test-agent-org-transcript-holds-a-completed-turn ()
   "One turn, on disk, in the order it happened: prompt, answer, tool, thought.
 Twenty chunks stream an answer and the file holds one copy of it — the
-transcript is written from the buffer at the turn boundary, so however the
-agent split its reply, the document is the reply."
+transcript is mirrored from the buffer when the chat closes, so however the
+agent split its reply, the document is the reply.  Here the exit write is
+forced up front so the file's shape can be inspected while the buffer lives."
   (ert-with-temp-directory temp-dir
     (ao--transcript-in temp-dir
       (ao--capture-wire
@@ -7764,6 +8007,7 @@ agent split its reply, the document is the reply."
                         (toolCallId . "t1") (title . "grep -rn foo")
                         (status . "pending"))))
             (funcall (plist-get (car sent) :on-success) nil)
+            (with-current-buffer buf (agent-org-buffer-transcribe buf t))
             (let ((text (ao--transcript-text temp-dir "sid-turn")))
               (should (apply #'ao--ordered text
                              (list "^:ID: sid-turn$"
@@ -7800,6 +8044,7 @@ stored status and the file simply agrees with the buffer."
                           (toolCallId . "t1") (title . "run tests")
                           (status . ,status)))))
             (funcall (plist-get (car sent) :on-success) nil)
+            (with-current-buffer buf (agent-org-buffer-transcribe buf t))
             (let ((text (ao--transcript-text temp-dir "sid-tool")))
               (should (= 1 (ao--count-occurrences text "^  - EXECUTED run tests$")))
               (should (= 0 (ao--count-occurrences text "^  - \\(TODO\\|ONGOING\\) run tests$")))
@@ -7830,6 +8075,7 @@ in the chat and in the file an hour later."
                         (toolCallId . "t1") (title . "ls -R") (status . "completed")
                         ,@(ao--tool-text-block "agent-org.el\nTODOs.org"))))
             (funcall (plist-get (car sent) :on-success) nil)
+            (with-current-buffer buf (agent-org-buffer-transcribe buf t))
             (let ((text (ao--transcript-text temp-dir "sid-out")))
               (should (= 1 (ao--count-occurrences text "^:tool:$")))
               (should (= 1 (ao--count-occurrences text "^  - EXECUTED ls -R$")))
@@ -7859,6 +8105,7 @@ new buffer — lands on the same file for the same reason."
                  buf (format "answer to %s" prompt)
                  (agent-org--session-for-buffer buf))
                 (funcall (plist-get (car sent) :on-success) nil)))
+            (with-current-buffer buf (agent-org-buffer-transcribe buf t))
             (should (equal '("sid-multi.org") (ao--transcript-files temp-dir)))
             (let ((text (ao--transcript-text temp-dir "sid-multi")))
               (should (apply #'ao--ordered text
@@ -7901,6 +8148,7 @@ ready while a draft is live, which is exactly when the two could mix."
                (params . ((sessionId . ,sid)
                           (update . ((sessionUpdate . "session_info_update")
                                      (title . "Renamed by the agent")))))))
+            (with-current-buffer buf (agent-org-buffer-transcribe buf t))
             (let ((text (ao--transcript-text temp-dir "sid-draft")))
               (should (string-match-p "sent prompt" text))
               (should-not (string-match-p "half a thought" text))
@@ -7909,11 +8157,11 @@ ready while a draft is live, which is exactly when the two could mix."
               (kill-buffer buf))))))))
 
 (ert-deftest test-agent-org-transcript-paints-a-restored-session ()
-  "A resumed chat is on disk without anyone sending a prompt into it.
-Restoring is the case where a per-turn write would never fire: the history
-arrives in one replay pass and the user may read it and close Emacs.
-`agent-org--finish-replay' ends in `agent-org--session-ready', which is a
-boundary, so the mirror is written once the history has landed."
+  "A resumed chat is on disk once it closes, without anyone sending a prompt.
+Restoring is the case where nothing would write while it runs: the history
+arrives in one replay pass and the user may read it and close Emacs — and
+the exit write is what puts it there.  Here the mirror is forced up front
+so the file can be read while the buffer lives."
   (ert-with-temp-directory temp-dir
     (ao--transcript-in temp-dir
       (ao--capture-wire
@@ -7928,6 +8176,7 @@ boundary, so the mirror is written once the history has landed."
               (agent-org--on-notification session (ao--update-notif update)))
             (ao--drive "session/load" '((sessionId . "sid-restored")))
             (ao--settle)
+            (with-current-buffer buf (agent-org-buffer-transcribe buf t))
             (should (equal '("sid-restored.org") (ao--transcript-files temp-dir)))
             (let ((text (ao--transcript-text temp-dir "sid-restored")))
               (should (apply #'ao--ordered text (list "Old question" "Old answer"))))
@@ -7960,10 +8209,11 @@ control must be able to turn the writer off without patching it out."
           (kill-buffer buf)))))))
 
 (ert-deftest test-agent-org-transcript-costs-writes-per-turn-not-per-chunk ()
-  "One turn costs two whole-file writes: the send and the turn end.
+  "A whole turn costs ZERO whole-file writes; the exit write is the only one.
 This is the overhead claim on a 4 GB machine.  Twenty streaming chunks and a
-thought add NOTHING, because the writer is called at boundaries and not from
-the render path — which is also why a slow disk cannot stall a stream."
+thought add NOTHING, because the writer is called only when the chat closes —
+not from the render path and not at turn boundaries — which is also why a
+slow disk cannot stall a stream.  The single write happens on the kill."
   (ert-with-temp-directory temp-dir
     (ao--transcript-in temp-dir
       (ao--capture-wire
@@ -7974,8 +8224,7 @@ the render path — which is also why a slow disk cannot stall a stream."
                      (lambda (&rest kw) (push kw sent)))
                     ((symbol-function 'acp-make-session-prompt-request)
                      (lambda (&rest a) (plist-get a :prompt))))
-            ;; the fixture's own ready boundary already wrote once; count
-            ;; the turn from here
+            ;; no ready write exists anymore; count the whole turn from here
             (ao--counting-writes
               (with-current-buffer buf
                 (ao--type "cost me nothing")
@@ -7990,8 +8239,11 @@ the render path — which is also why a slow disk cannot stall a stream."
                         '((sessionUpdate . "agent_thought_chunk")
                           (content . ((type . "text") (text . "think"))))))
               (funcall (plist-get (car sent) :on-success) nil)
-              (should (= 2 ao--writes)))
-          (kill-buffer buf)))))))
+              (should (= 0 ao--writes)))
+            ;; the exit write is the one and only whole-file write
+            (ao--counting-writes
+              (kill-buffer buf)
+              (should (= 1 ao--writes)))))))))
 
 (ert-deftest test-agent-org-transcript-skips-an-unchanged-body ()
   "The same text is never written twice.
@@ -8126,6 +8378,7 @@ server the user pointed Emacs at."
       (ao--capture-wire
         (let ((buf (ao--chat-on-model "qmodel-large" "QModel Large"
                                       "../../evil")))
+          (with-current-buffer buf (agent-org-buffer-transcribe buf t))
           (should (= 1 (length (ao--transcript-files temp-dir))))
           (should-not (string-match-p "/" (car (ao--transcript-files temp-dir))))
           ;; nothing escaped the directory
@@ -8159,6 +8412,7 @@ keeps its own transcript the way it keeps its own README."
       (ao--capture-wire
         (let ((buf (ao--chat-on-model "qmodel-large" "QModel Large"
                                       "sid-proj")))
+          (with-current-buffer buf (agent-org-buffer-transcribe buf t))
           (let ((in-project (expand-file-name ".agent-org" project)))
             (should (file-directory-p in-project))
             (should (equal '("sid-proj.org") (ao--transcript-files in-project))))
@@ -8178,6 +8432,12 @@ are Ready with the same model, so only the cwd distinguishes them."
                  (buf-a (ao--chat-on-model "qmodel-large" "QModel Large" "sid-a"))
                  (default-directory (file-name-as-directory proj-b))
                  (buf-b (ao--chat-on-model "qmodel-large" "QModel Large" "sid-b")))
+            (with-current-buffer buf-a
+              (setq default-directory (file-name-as-directory proj-a))
+              (agent-org-buffer-transcribe buf-a t))
+            (with-current-buffer buf-b
+              (setq default-directory (file-name-as-directory proj-b))
+              (agent-org-buffer-transcribe buf-b t))
             (should (equal '("sid-a.org")
                            (ao--transcript-files (expand-file-name ".agent-org" proj-a))))
             (should (equal '("sid-b.org")
@@ -8198,6 +8458,7 @@ relative setting work."
             (default-directory (file-name-as-directory project)))
         (ao--capture-wire
           (let ((buf (ao--chat-on-model "qmodel-large" "QModel Large" "sid-abs")))
+            (with-current-buffer buf (agent-org-buffer-transcribe buf t))
             (should (equal '("sid-abs.org") (ao--transcript-files pool)))
             (should-not (file-exists-p (expand-file-name ".agent-org" project)))
             (kill-buffer buf)))))))
@@ -8233,10 +8494,10 @@ exactly as it would with transcription off."
 
 (ert-deftest test-agent-org-transcript-flushes-when-the-buffer-is-killed ()
   "Killing a chat mid-turn still puts that turn on disk.
-The turn end is a boundary and a kill is not, so without the kill hook the
-last answer of every session — the one the user stopped reading — would be
-the one missing from the file.  `agent-org--forget-session' writes before it
-releases the agent."
+The kill IS the exit write now: while the turn runs there is no file at
+all, and `agent-org--forget-session' writes the buffer's current state —
+the last answer of every session, the one the user stopped reading —
+before it releases the agent."
   (ert-with-temp-directory temp-dir
     (ao--transcript-in temp-dir
       (ao--capture-wire
@@ -8251,9 +8512,9 @@ releases the agent."
               (ao--type "interrupted chat")
               (agent-org-send)
               (agent-org-buffer-append-chunk buf "partial answer" session))
-            ;; no on-success: the buffer dies with the turn still open
-            (should-not (string-match-p "partial answer"
-                                        (ao--transcript-text temp-dir "sid-kill")))
+            ;; no on-success: the buffer dies with the turn still open, and
+            ;; until the kill there is no file holding anything at all
+            (should (null (ao--transcript-files temp-dir)))
             (kill-buffer buf)
             (should (string-match-p "partial answer"
                                     (ao--transcript-text temp-dir "sid-kill")))
@@ -8338,6 +8599,7 @@ noise, no drawer furniture, no invented reply for a turn that said nothing."
                  buf (format "answer to %s" prompt)
                  (agent-org--session-for-buffer buf))
                 (funcall (plist-get (car sent) :on-success) nil)))
+            (with-current-buffer buf (agent-org-buffer-transcribe buf t))
             (should
              (equal '((:role "user" :text "first")
                       (:role "assistant" :text "answer to first")
@@ -8384,6 +8646,7 @@ never sent, so it belongs to no message until it is."
                         ,@(ao--tool-text-block "secrets.org"))))
             (funcall (plist-get (car sent) :on-success) nil)
             (agent-org--queue-enqueue session buf "a prompt still waiting")
+            (with-current-buffer buf (agent-org-buffer-transcribe buf t))
             (let ((messages (agent-org-buffer-transcript-messages
                              (ao--transcript-path temp-dir sid))))
               (should (equal '((:role "user" :text "explain the plan")
@@ -8418,6 +8681,7 @@ continuation."
               (agent-org-buffer-append-chunk
                buf "one\ntwo" (agent-org--session-for-buffer buf))
               (funcall (plist-get (car sent) :on-success) nil))
+            (with-current-buffer buf (agent-org-buffer-transcribe buf t))
             (should
              (equal '((:role "user"
                       :text "the summary\nfirst paragraph\n\nsecond paragraph")
@@ -8855,11 +9119,13 @@ is, and only what follows the LAST such preamble counts."
         (kill-buffer buf)))))
 
 (ert-deftest test-agent-org-queued-prompt-reaches-the-file-mid-turn ()
-  "Queuing writes the transcript: a quit must not swallow the prompt.
-The mirror is otherwise a turn-boundary writer, and a queued prompt that
-never reaches a boundary — the user quits Emacs, or the agent dies — is
-exactly the text the user would most want back.  So the queue's own
-mutations are boundaries of their own.
+  "A queued prompt reaches the file at exit: a quit must not swallow it.
+The transcript is now written only when the chat closes (forced up front
+here so the file can be inspected while the buffer lives), and the queue
+block is appended from the session's list — so a prompt queued mid-turn is
+on disk the moment the chat closes.  A queued prompt that never reaches a
+turn boundary — the user quits Emacs, or the agent dies — is exactly the
+text the user would most want back.
 This is also the test that pins the READ ordering: the file on disk is the
 only copy of the queue, because the resumed buffer has none."
   (ert-with-temp-directory temp-dir
@@ -8880,6 +9146,7 @@ only copy of the queue, because the resumed buffer has none."
               (agent-org-send))                       ; queues it
             (should (equal '("wait for me\nplease")
                            (plist-get session :pending-prompts)))
+            (with-current-buffer buf (agent-org-buffer-transcribe buf t))
             (let ((text (ao--transcript-text temp-dir "sid-mid")))
               (should (string-match-p "^\\* NEXT wait for me\n please$"
                                       text))
@@ -8922,6 +9189,8 @@ rather than a preamble with nothing under it."
               (should-not (string-match-p
                            (regexp-quote agent-org-buffer--queue-note-text)
                            (buffer-string))))
+            ;; the exit mirror is forced so the file can be read mid-test
+            (with-current-buffer buf (agent-org-buffer-transcribe buf t))
             (should-not (string-match-p
                          (regexp-quote agent-org-buffer--queue-note-text)
                          (ao--transcript-text temp-dir "sid-drain")))
@@ -8951,9 +9220,10 @@ the region, or the first real turn end does."
               agent-org-buffer--queue-note-text
               "* NEXT finish the tests\n"
               "* WAIT then run org-check\n"))
-    ;; Transcription is ON deliberately: `agent-org--session-ready' mirrors
-    ;; the freshly replayed buffer — which has no queue in it — over this
-    ;; file, so the test only passes if the queue was read BEFORE that write.
+    ;; Transcription is ON deliberately: `agent-org--session-ready' no
+    ;; longer writes (only-exit writes), so the queue block this file
+    ;; carries survives the replay untouched — the test only passes if the
+    ;; queue was read from the file BEFORE anything could overwrite it.
     (ao--transcript-in temp-dir
       (ao--capture-wire
         (let* ((buf (agent-org-resume-session 'qoder "sid-rest"))

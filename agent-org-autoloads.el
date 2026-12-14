@@ -15,11 +15,15 @@
 Start a session with PROVIDER and open its Org chat buffer.
 When called interactively, prompt for the provider.  What \"start\"
 means is `agent-org-session-strategy''s business: with the default
-`prompt' the agent is asked what this directory already holds and you
-choose from that, or from `New session'.  One prefix argument forces
-`new' for this call, skipping the listing; two force `latest', which
-opens the most recently modified session without asking -- the same
-16-and-up reading `agent-org-resume-session' uses for its second tier.
+`latest' the directory's most recently updated session is opened without
+asking, which is the chat you were just in.
+
+The prefix arguments are the two ways out of that default, ordered by how
+much of the decision they hand back to you: one `C-u' prompts with the
+directory's sessions (`prompt' -- what the default used to be, and the
+chooser's first candidate is `New session'), and `C-u C-u' forces `new', the
+fast path that never asks the agent to list.  The 16-and-up reading is the
+one `agent-org-resume-session' already uses for its second tier.
 
 (fn PROVIDER)" t)
 (autoload 'agent-org-switch-buffer "agent-org" "\
@@ -123,14 +127,28 @@ While a turn streams the same act merely queues the draft -- see
 turn ends successfully.  This type-ahead model is agent-shell's: the
 prompt is always in the buffer, never in the minibuffer, so watching a
 turn and preparing the next message happen in the same window." t)
+(autoload 'agent-org-steer "agent-org" "\
+Steer PROMPT into the turn this chat is running.
+With no turn running, this is `agent-org-send': PROMPT (the prompt box draft
+when called interactively, or the optional argument) becomes the next exchange
+and goes out as a normal prompt.  While a turn streams it asks the agent to
+incorporate PROMPT into the running turn: when the agent advertised
+`_meta.steering.supported' at initialize, a `_session/steering' request is
+sent and the running turn continues; otherwise the standard ACP path is used,
+`session/cancel' followed by a new `session/prompt', which stops the current
+turn and sends PROMPT as the next exchange.  A declined steer cancels the
+running turn rather than leaving it working in a direction the user believes
+they corrected.
+
+(fn &optional PROMPT)" t)
 (autoload 'agent-org-transcript-sync "agent-org" "\
 Rewrite a chat's transcript file from the live buffer, now.
-The transcript is a MIRROR of the buffer, normally refreshed only at a turn
-boundary (see `agent-org-buffer-transcribe').  A chat that has sat idle since
+The transcript is a MIRROR of the buffer, normally refreshed only when the
+chat exits (see `agent-org-buffer-transcribe').  A chat that has sat idle since
 before a rendering change — a header field, a drawer shape, a keyword set that
 arrived in a later build — keeps a file written in the OLDER shape, so the
 newest features show in the buffer but not yet in its file.  This asks the
-mirror to catch up without waiting for the next prompt: the metadata block is
+mirror to catch up without waiting for the chat to close: the metadata block is
 rebuilt first (`agent-org-buffer-refresh-metadata'), then the whole frozen body
 is written even when it renders byte-identically to what is already on disk,
 and even in lite mode (the FORCE path of `agent-org-buffer-transcribe').
@@ -149,6 +167,13 @@ skip FORCE does not override, so the command says so rather than writing a
 file the user turned off.
 
 (fn &optional ALL)" t)
+(autoload 'agent-org-cross-list "agent-org" "\
+Show this project's cross-agent groups in a temporary Org buffer.
+BUFFER defaults to the current one; a chat resolves its own project, so the
+list is what THIS project has ported where, and an empty project says so
+rather than erroring (the file is absent until the first leg is recorded).
+
+(fn &optional BUFFER)" t)
 (autoload 'agent-org-queue-enqueue "agent-org" "\
 Queue TEXT for this session without leaving where you are.
 Port of `agent-shell-prompt-queue' (agent-shell-prompt-queue.el:346), and it
@@ -247,11 +272,7 @@ rather than something that happens to his text: the region is discarded and
 The direction matters and is the whole design: restore makes the PAGE agree
 with the QUEUE.  When he means the other one -- his edits are the queue he
 wants -- that is `agent-org-queue-apply', and the killed region is on the
-kill ring meanwhile, so a restore he regrets is `C-y' away.
-
-The transcript is re-mirrored here rather than left for a turn boundary: the
-file is what a RESUME reads, and leaving the stale words in it would put
-them back on the page next session." t)
+kill ring meanwhile, so a restore he regrets is `C-y' away." t)
 (autoload 'agent-org-queue-prepend "agent-org" "\
 Queue TEXT as the NEXT prompt out, ahead of everything already waiting.
 `agent-org-queue-enqueue' puts a prompt at the BACK of the queue; this puts
@@ -291,6 +312,15 @@ Two decisions inside it, both measured against the alternative:
 
 The cancelled turn keeps its heading and its CANCELLED word, and the
 interrupting prompt gets the next one; nothing on the queue moves." t)
+(autoload 'agent-org-interrupt-and-resume "agent-org" "\
+Stop the running turn and send the next queued prompt now.
+Idle, this is `agent-org-queue-resume'.  Busy, it cancels the running turn and
+then drains the head of the prompt queue, which is the explicit combination
+`agent-org-cancel-turn' deliberately refuses to do on its own (a cancel must
+never release prompts the user did not ask to send).  The drained prompt opens
+its own exchange above the live box; the rest of the queue stays waiting.
+Refuses before cancelling when nothing is queued, so a refused command leaves
+the running turn untouched." t)
 (autoload 'agent-org-resource-monitor "agent-org" "\
 Show the resource monitor: what each open session costs this machine.
 ONLY-THIS non-nil -- a prefix argument -- scopes the sessions table to the
@@ -460,6 +490,46 @@ DEVIN_CREDENTIALS_TOML and it is placed before the spawn." t)
 
 (register-definition-prefixes "loader-test" '("my-loader-test"))
 
+
+
+;;; Generated autoloads from agent-org-batch.el
+
+(register-definition-prefixes "agent-org-batch" '("agent-org-batch-"))
+
+
+;;; Generated autoloads from agent-org-review-teach.el
+
+(autoload 'agent-org-review-teach-habits "agent-org-review-teach" "\
+Show the practices this layer enforces, one line each.
+Sources and practice names are given so the lesson is the point, not the
+tool: DeepLearning.AI's /AI Code Review/, /Claude Code: A Highly Agentic
+Coding Assistant/ and /Build with Andrew/." t)
+(autoload 'agent-org-review-teach-send "agent-org-review-teach" "\
+Send PROMPT to the agent, having first asked it to plan when that helps.
+This is `agent-org-send' wrapped by the plan-first habit.  When
+`agent-org-review-teach-plan-suggestion' has advice for PROMPT you are
+asked what to do: `p' to prepend the planning instruction and send that,
+`a' to send the prompt unchanged, or `c' to cancel and keep editing.
+A short or already-planned prompt goes straight out, no question.
+
+(fn PROMPT)" t)
+(autoload 'agent-org-review-teach-show "agent-org-review-teach" "\
+Interactively rank FINDINGS by risk and show the riskiest first.
+FINDINGS are newline-separated at the interactive call, then handed to the
+pure `agent-org-review-teach-triage' so what you see is what the tests
+check.  Reading is split into at most five lines at a time so the triage
+question -- is the worst of these dangerous? -- can be answered before
+attention runs out.
+
+(fn FINDINGS)" t)
+(autoload 'agent-org-review-teach-lesson "agent-org-review-teach" "\
+Record a lesson learned as a reusable standard in the lessons file.
+A lesson is the shape of feedback that survives this session: what the
+agent got wrong, and what to ask for next time.  Each entry is one
+heading, dated, tagged `:lesson:', written to
+`agent-org-review-teach-lessons-file' so a future agent reads it as a
+standing instruction.  Interactively asks for the subject and the lesson." t)
+(register-definition-prefixes "agent-org-review-teach" '("agent-org-review-teach-"))
 
 ;;; End of scraped data
 

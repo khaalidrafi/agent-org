@@ -250,6 +250,11 @@ Each entry is a plist:
                  session capability; gates the one-shot title sync
                  below, because a silent agent (Goose) hangs on
                  `session/list'
+  :supports-steering   - t once `initialize' advertised the vendor
+                 `_meta.steering.supported' extension; gates the
+                 `_session/steering' path in `agent-org-steer', which
+                 otherwise falls back to `session/cancel' plus a new
+                 prompt
   :title-seeked        - non-nil once `agent-org--sync-title' has asked
                  `session/list' for this session's title, whether or not
                  an answer arrived: the question is asked at most once
@@ -317,6 +322,21 @@ the dead buffer, so both are unarmed on the way out too."
       (setq agent-org--sessions
             (seq-remove (lambda (s) (eq (plist-get s :buffer) buf))
                         agent-org--sessions)))))
+
+(defun agent-org--transcribe-on-emacs-exit ()
+  "Flush every live chat's transcript before Emacs exits.
+On `kill-emacs-hook', because `C-x C-c' does not kill the chat buffers:
+`kill-buffer-hook' (and with it `agent-org--forget-session', the normal
+exit write) never fires, so the last answers and any queued prompts would
+stay in the buffers alone.  The write is an ordinary, not forced, mirror,
+so a lite session keeps its lite rule — a transcript appears exactly when
+that session's own exit write would have written it."
+  (dolist (session agent-org--sessions)
+    (let ((buffer (plist-get session :buffer)))
+      (when (buffer-live-p buffer)
+        (agent-org-buffer-transcribe buffer)))))
+
+(add-hook 'kill-emacs-hook #'agent-org--transcribe-on-emacs-exit)
 
 (defun agent-org--session-for-buffer (buffer)
   "Return the session plist whose :buffer is BUFFER, or nil."
@@ -615,9 +635,6 @@ interactive until the history has been painted."
       (agent-org--ingest-config buffer config))
     (agent-org-loader-finish buffer :session-id sid)
     (agent-org-buffer-refresh-metadata buffer)
-    ;; a boundary: the transcript mirrors the buffer, so it is written
-    ;; after the metadata pass put the id and title in it
-    (agent-org-buffer-transcribe buffer)
     ;; after `agent-org-loader-finish': it writes the Ready message, and a
     ;; hint about the pinned model has to outlive it
     (agent-org--apply-pinned-model session)
@@ -775,6 +792,7 @@ been sent yet, so the caller picks `session/new' or `session/load'."
                           :lists-sessions nil
                           ;; one-shot guard for `agent-org--sync-title'
                           :title-seeked nil
+                          :supports-steering nil
                           :pending-prompts nil)))
       (agent-org--register-session session)
       (agent-org--subscribe client session)
@@ -839,6 +857,13 @@ fresh `session/new' is started."
                    ;; this callback
                    (setf (plist-get session :lists-sessions)
                          (agent-org--lists-sessions-p resp))
+                   ;; ACP has no standard mid-turn message; some agents
+                   ;; advertise the `_session/steering' extension as a
+                   ;; vendor hint in top-level `_meta'.  Read once here so
+                   ;; `agent-org-steer' knows which path to take.
+                   (setf (plist-get session :supports-steering)
+                         (eq (map-nested-elt resp '(_meta steering supported))
+                             t))
                    (if next
                        (funcall next resp)
                      (agent-org--session-new session)))
@@ -883,17 +908,18 @@ value's truthiness."
   (plist-get (agent-org--provider-spec (plist-get session :name)) :name))
 
 (defun agent-org--stamp-offset (stamp)
-  "UTC offset of ISO-8601 STAMP in seconds east (0 when naive or Z).
+  "UTC offset of ISO-8601 STAMP in seconds east, or nil when STAMP has none.
 date-to-time folds the offset into the instant, but the day math below
-needs the number back to render the stamp's OWN clock; a stamp without
-an offset counts as UTC, which is deterministic on any runner."
-  (if (string-match
-       "\\([+-]\\)\\([0-9][0-9]\\):?\\([0-9][0-9]\\)\\(?:[0-9][0-9]\\)?\\'"
-       stamp)
-      (* (if (string= (match-string 1 stamp) "-") -1 1)
-         (+ (* 3600 (string-to-number (match-string 2 stamp)))
-            (* 60 (string-to-number (match-string 3 stamp)))))
-    0))
+needs the number back to render the stamp's OWN clock.  A NAIVE stamp (no
+offset) answers nil: `date-to-time' parses it in the LOCAL zone, so the
+formatter must also use the local zone or a date like \"2026-09-01\" reads
+as the previous evening (measured on a UTC+6 machine: \"Aug 31, 18:00\")."
+  (when (string-match
+         "\\([+-]\\)\\([0-9][0-9]\\):?\\([0-9][0-9]\\)\\(?:[0-9][0-9]\\)?\\'"
+         stamp)
+    (* (if (string= (match-string 1 stamp) "-") -1 1)
+       (+ (* 3600 (string-to-number (match-string 2 stamp)))
+          (* 60 (string-to-number (match-string 3 stamp)))))))
 
 (defun agent-org--format-session-date (stamp)
   "ISO-8601 session stamp STAMP as a short human date, or nil.
@@ -901,10 +927,10 @@ Today and yesterday are spelled out, because they are the chats you are
 most likely to want back; a stamp from this year shows the date and the
 clock; anything older shows its year instead of the time, which is not
 worth reading on a session from 2024.  Both the day math and the clock
-run in the STAMP'S OWN UTC offset (a +0600 stamp reads as the clock it
-carries, never the runner's), so Today/Yesterday land the same on a
-UTC CI runner and on a Dhaka laptop.  A missing or unparsable stamp
-yields nil rather than a candidate ending in \"(nil)\"."
+run in the STAMP'S OWN UTC offset when it carries one (a +0600 stamp reads
+as the clock it carries, never the runner's), and in the LOCAL zone for a
+naive stamp because `date-to-time' parses it there.  A missing or
+unparsable stamp yields nil rather than a candidate ending in \"(nil)\"."
   (when (and (stringp stamp) (not (string-empty-p stamp)))
     (ignore-errors
       (let* ((then (date-to-time stamp))
@@ -1653,7 +1679,6 @@ back, and a later turn ending successfully drains FIFO as always."
     (agent-org-buffer-insert-prompt buffer)
     (agent-org--queue-refresh session buffer)
     (agent-org-buffer-refresh-metadata buffer)
-    (agent-org-buffer-transcribe buffer)
     (when-let* ((waiting (length (plist-get session :pending-prompts)))
                 ((> waiting 0)))
       (message "[agent-org] turn cancelled — %d queued prompt(s) held back: M-x agent-org-queue-resume"
@@ -2330,7 +2355,7 @@ function update the ring itself and reject blank or repeated submissions."
     (read-string prompt nil agent-org--input-history)))
 
 (defun agent-org--queue-refresh (session buffer)
-  "Re-render BUFFER for SESSION's queue: entries, header count, transcript.
+  "Re-render BUFFER for SESSION's queue: entries and header count.
 Two projections of ONE list, and they cannot disagree because both are rendered
 from `(plist-get session :pending-prompts)': the `* TODO' entries at
 the bottom of the chat are what the user edits, and the queue block in the
@@ -2339,17 +2364,17 @@ never from the entries, which is exactly right: an edit the user has not
 applied is invisible to the transcript, so a transcript never claims a prompt
 the agent was not actually sent.
 
-The mirror is written HERE rather than left for a turn boundary: a queued
-prompt that never reaches a boundary -- the user quits Emacs, the agent dies,
-the machine loses power -- is precisely the text they would most want back, and
-no other writer has ever seen it.  In lite mode the mirror is written only
-while the queue is non-empty, the one write lite mode does not skip (see
-`agent-org-lite-mode')."
+The transcript is NOT written here.  Only-exit writes
+(`agent-org-buffer-transcribe') keep a slow disk from being hit at every
+queue mutation: the file catches up when the chat closes
+(`agent-org--forget-session', `kill-emacs-hook') or the user runs
+`agent-org-transcript-sync', and that final write is what guarantees a
+queued prompt that never reaches a turn boundary — the user quits Emacs —
+is still on disk for a resume."
   (agent-org-buffer-set-status
    buffer :queued (plist-get session :pending-prompts))
   (agent-org-buffer-refresh-metadata buffer)
   (agent-org-buffer-refresh-queue buffer (plist-get session :pending-prompts))
-  (agent-org-buffer-transcribe buffer)
   (let ((status (buffer-local-value 'agent-org-buffer--status buffer)))
     (when (memq (plist-get status :state) '(streaming loading))
       (agent-org-buffer-set-status
@@ -2466,11 +2491,7 @@ failure is silent: =#+TITLE:= simply keeps the fallback it already had."
                        ;; not this title); the metadata pass is what puts
                        ;; the title in `#+TITLE:'
                        (agent-org-buffer-set-status buffer :title title)
-                       (agent-org-buffer-refresh-metadata buffer)
-                       ;; and the file catches up with it now, not at the
-                       ;; next turn — a chat the user closes after one
-                       ;; answer should not be filed under the fallback
-                       (agent-org-buffer-transcribe buffer)))
+                       (agent-org-buffer-refresh-metadata buffer)))
        :on-failure (lambda (_err _msg) nil)))))
 
 (defun agent-org--send-turn (session buffer text)
@@ -2503,10 +2524,6 @@ in the user's type-ahead box across the turn boundary."
     (setf (plist-get session :streaming) t)
     (agent-org-buffer-set-status buffer :state 'streaming
       :message (agent-org--queue-message "Sending…" session))
-    ;; the turn's first boundary: the prompt the user just sent is frozen
-    ;; in the buffer, and a session that dies mid-answer should still have
-    ;; the question on disk
-    (agent-org-buffer-transcribe buffer)
     (acp-send-request
      :client client
      :request (acp-make-session-prompt-request
@@ -2522,11 +2539,6 @@ in the user's type-ahead box across the turn boundary."
                      (agent-org-buffer-set-status buffer :state 'ready)
                      (agent-org--drain-queue session buffer)
                      (agent-org-buffer-refresh-metadata buffer)
-                     ;; the turn's second and last boundary: the answer,
-                     ;; its tool drawer and its thought are all frozen
-                     ;; into the buffer by now, so one mirror call puts
-                     ;; the whole turn on disk
-                     (agent-org-buffer-transcribe buffer)
                      ;; first turn done: the conversation now has a
                      ;; title worth reading, for agents that only
                      ;; reveal it through session/list
@@ -2540,8 +2552,7 @@ in the user's type-ahead box across the turn boundary."
                       buffer :state 'error
                       :message (format "prompt failed: %s"
                                        (agent-org--failure-text msg)))
-                     (agent-org-buffer-insert-prompt buffer)
-                     (agent-org-buffer-transcribe buffer))))))
+                     (agent-org-buffer-insert-prompt buffer))))))
 
 ;;;###autoload
 (defun agent-org-send ()
@@ -2578,15 +2589,122 @@ turn and preparing the next message happen in the same window."
         (agent-org-buffer-begin-exchange buffer text)
         (agent-org--send-turn session buffer text)))))
 
+;;;; Steering
+
+(defun agent-org--make-steering-request (session prompt-blocks)
+  "Instantiate a `_session/steering' request for SESSION carrying PROMPT-BLOCKS.
+The method is the vendor ACP extension implemented by agents that advertise
+`_meta.steering.supported'; the shape mirrors `agent-shell-experimental--
+make-session-steering-request'.  `idleBehavior: promptRequired' asks the agent
+to leave the prompt with the client when no turn is running instead of
+starting a detached turn out of sight."
+  (let ((sid (plist-get session :session-id)))
+    (unless sid (error "Session has no id"))
+    (unless prompt-blocks (error "No prompt blocks"))
+    `((:method . "_session/steering")
+      (:params . ((sessionId . ,sid)
+                  (prompt . ,(vconcat prompt-blocks))
+                  (_meta . ((steering . ((idleBehavior . "promptRequired"))))))))))
+
+(defun agent-org--steering-declined (session outcome)
+  "Stop SESSION's running turn after a declined steer OUTCOME.
+An agent that declines a steer (or answers with an unknown outcome) must not
+be left working in a direction the user believes they corrected, so the turn
+is cancelled the same way `agent-org-cancel-turn' does it."
+  (when (plist-get session :streaming)
+    (agent-org-cancel-turn))
+  (message "[agent-org] steering declined%s; turn cancelled"
+           (if outcome (format " (%s)" outcome) "")))
+
+(defun agent-org--steering-outcome (session buffer text outcome)
+  "Apply OUTCOME of a `_session/steering' request carrying TEXT in BUFFER.
+`injected' records the prompt in the live exchange.  `promptRequired' means
+the agent had no running turn and left the prompt with us: send it as a normal
+turn when the session is idle, else treat it as declined.  `startedNewTurn'
+is reported without opening a second exchange (the agent started a detached
+turn we cannot track).  Anything else, or a request failure, declines the
+steer and cancels the running turn."
+  (cond
+   ((equal outcome "injected")
+    (agent-org-buffer-insert-steer buffer text))
+   ((equal outcome "promptRequired")
+    (if (plist-get session :streaming)
+        (agent-org--steering-declined session outcome)
+      (agent-org-buffer-insert-prompt buffer)
+      (agent-org-buffer-begin-exchange buffer text)
+      (agent-org--send-turn session buffer text)))
+   ((equal outcome "startedNewTurn")
+    (agent-org-buffer-insert-steer buffer text)
+    (agent-org-buffer-set-status buffer
+                                 :message "Steered prompt still in progress"))
+   (t (agent-org--steering-declined session outcome))))
+
+(defun agent-org--send-steering (session buffer text)
+  "Ask SESSION's agent to steer TEXT into the running turn in BUFFER.
+The user's words and the session context travel in the content blocks, exactly
+as they do for `session/prompt'.  The request's outcome is handled by
+`agent-org--steering-outcome'."
+  (agent-org--run-prompt-send-hook text session)
+  (acp-send-request
+   :client (plist-get session :client)
+   :request (agent-org--make-steering-request
+             session (agent-org--prompt-blocks session buffer text))
+   :buffer buffer
+   :on-success (lambda (resp)
+                 (agent-org--steering-outcome session buffer text
+                                              (map-elt resp 'outcome)))
+   :on-failure (lambda (err _msg)
+                 (agent-org--steering-outcome
+                  session buffer text
+                  (or (map-elt err 'message) "request failed")))))
+
+;;;###autoload
+(defun agent-org-steer (&optional prompt)
+  "Steer PROMPT into the turn this chat is running.
+With no turn running, this is `agent-org-send': PROMPT (the prompt box draft
+when called interactively, or the optional argument) becomes the next exchange
+and goes out as a normal prompt.  While a turn streams it asks the agent to
+incorporate PROMPT into the running turn: when the agent advertised
+`_meta.steering.supported' at initialize, a `_session/steering' request is
+sent and the running turn continues; otherwise the standard ACP path is used,
+`session/cancel' followed by a new `session/prompt', which stops the current
+turn and sends PROMPT as the next exchange.  A declined steer cancels the
+running turn rather than leaving it working in a direction the user believes
+they corrected."
+  (interactive)
+  (let* ((buffer (current-buffer))
+         (session (agent-org--session-for-buffer buffer)))
+    (unless session
+      (user-error "Not an agent-org chat buffer"))
+    (when (plist-get session :loading)
+      (user-error "Session history is still loading"))
+    (unless (plist-get session :session-id)
+      (user-error "Session not ready"))
+    (let ((text (string-trim (or prompt
+                                 (agent-org-buffer-take-draft buffer)))))
+      (when (string-empty-p text)
+        (user-error "Empty prompt"))
+      (agent-org--record-input buffer text)
+      (if (not (plist-get session :streaming))
+          (progn
+            (agent-org-buffer-insert-prompt buffer)
+            (agent-org-buffer-begin-exchange buffer text)
+            (agent-org--send-turn session buffer text))
+        (if (plist-get session :supports-steering)
+            (agent-org--send-steering session buffer text)
+          (agent-org-cancel-turn)
+          (agent-org-buffer-begin-exchange buffer text)
+          (agent-org--send-turn session buffer text))))))
+
 ;;;###autoload
 (defun agent-org-transcript-sync (&optional all)
   "Rewrite a chat's transcript file from the live buffer, now.
-The transcript is a MIRROR of the buffer, normally refreshed only at a turn
-boundary (see `agent-org-buffer-transcribe').  A chat that has sat idle since
+The transcript is a MIRROR of the buffer, normally refreshed only when the
+chat exits (see `agent-org-buffer-transcribe').  A chat that has sat idle since
 before a rendering change — a header field, a drawer shape, a keyword set that
 arrived in a later build — keeps a file written in the OLDER shape, so the
 newest features show in the buffer but not yet in its file.  This asks the
-mirror to catch up without waiting for the next prompt: the metadata block is
+mirror to catch up without waiting for the chat to close: the metadata block is
 rebuilt first (`agent-org-buffer-refresh-metadata'), then the whole frozen body
 is written even when it renders byte-identically to what is already on disk,
 and even in lite mode (the FORCE path of `agent-org-buffer-transcribe').
@@ -3095,11 +3213,7 @@ rather than something that happens to his text: the region is discarded and
 The direction matters and is the whole design: restore makes the PAGE agree
 with the QUEUE.  When he means the other one -- his edits are the queue he
 wants -- that is `agent-org-queue-apply', and the killed region is on the
-kill ring meanwhile, so a restore he regrets is `C-y' away.
-
-The transcript is re-mirrored here rather than left for a turn boundary: the
-file is what a RESUME reads, and leaving the stale words in it would put
-them back on the page next session."
+kill ring meanwhile, so a restore he regrets is `C-y' away."
   (interactive)
   (let* ((buffer (current-buffer))
          (session (agent-org--session-for-buffer buffer)))
@@ -3108,7 +3222,6 @@ them back on the page next session."
     (unless (agent-org-buffer-queue-p buffer)
       (user-error "This chat has no queue region to restore"))
     (agent-org-buffer-queue-restore buffer (plist-get session :pending-prompts))
-    (agent-org-buffer-transcribe buffer)
     (message "[agent-org] queue restored from the session: %d waiting"
              (length (plist-get session :pending-prompts)))))
 
@@ -3185,6 +3298,31 @@ interrupting prompt gets the next one; nothing on the queue moves."
         (agent-org-cancel-turn))
       (agent-org-buffer-begin-exchange buffer text)
       (agent-org--send-turn session buffer text))))
+
+;;;###autoload
+(defun agent-org-interrupt-and-resume ()
+  "Stop the running turn and send the next queued prompt now.
+Idle, this is `agent-org-queue-resume'.  Busy, it cancels the running turn and
+then drains the head of the prompt queue, which is the explicit combination
+`agent-org-cancel-turn' deliberately refuses to do on its own (a cancel must
+never release prompts the user did not ask to send).  The drained prompt opens
+its own exchange above the live box; the rest of the queue stays waiting.
+Refuses before cancelling when nothing is queued, so a refused command leaves
+the running turn untouched."
+  (interactive)
+  (let* ((buffer (current-buffer))
+         (session (agent-org--session-for-buffer buffer)))
+    (unless session
+      (user-error "Not an agent-org chat buffer"))
+    (when (plist-get session :loading)
+      (user-error "Session history is still loading"))
+    (unless (plist-get session :session-id)
+      (user-error "Session not ready"))
+    (unless (plist-get session :pending-prompts)
+      (user-error "No pending prompts"))
+    (when (plist-get session :streaming)
+      (agent-org-cancel-turn))
+    (agent-org--drain-queue session buffer)))
 
 
 ;;;; Resource monitor
@@ -3985,7 +4123,6 @@ as a new turn.  Returns the turn number if sent, nil if queued."
           (setf (plist-get session :streaming) t)
           (agent-org-buffer-set-status buffer :state 'streaming
             :message (agent-org--queue-message "Sending…" session))
-          (agent-org-buffer-transcribe buffer)
           (acp-send-request
            :client client
            :request (acp-make-session-prompt-request
@@ -4001,7 +4138,6 @@ as a new turn.  Returns the turn number if sent, nil if queued."
                            (agent-org-buffer-set-status buffer :state 'ready)
                            (agent-org--drain-queue session buffer)
                            (agent-org-buffer-refresh-metadata buffer)
-                           (agent-org-buffer-transcribe buffer)
                            (agent-org--sync-title session)
                            (agent-org--run-response-finished-hook buffer session)))
            :on-failure (lambda (_err msg)
@@ -4014,7 +4150,6 @@ as a new turn.  Returns the turn number if sent, nil if queued."
                             :message (format "prompt failed: %s"
                                              (agent-org--failure-text msg)))
                            (agent-org-buffer-insert-prompt buffer)
-                           (agent-org-buffer-transcribe buffer)
                            (agent-org--run-response-error-hook buffer session msg)
                            (when (and (buffer-local-value 'agent-org-auto-continue-mode buffer)
                                       (not (string-blank-p agent-org-auto-continue-prompt)))

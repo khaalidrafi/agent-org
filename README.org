@@ -330,6 +330,8 @@ your fingers.
 | ~C-c a s~       | ~agent-org-send~                | send the typed prompt (queues it mid-turn)   |
 | ~C-c a k~       | ~agent-org-cancel-turn~         | stop the running turn                        |
 | ~C-c a i~       | ~agent-org-interrupt-and-send~  | stop the turn and send the box, in one go    |
+| ~C-c a S~       | ~agent-org-steer~               | inject a message into the running turn       |
+| ~C-c a R~       | ~agent-org-interrupt-and-resume~| stop the turn, then send the next queued one |
 | ~C-c a l~       | ~agent-org-lite-mode-toggle~    | cycle this session's lite scope (~C-u~: global) |
 | ~C-c a m~       | ~agent-org-set-session-model~   | switch the session's model                   |
 | ~C-c a c~       | ~agent-org-clock-display~       | show/hide the clocked total on each heading   |
@@ -742,7 +744,7 @@ all, which is what stops a prompt being sent twice.
 In lite mode this is the ONE write lite mode does not skip: see
 the Resource monitor and lite mode section.
 
-Because the file is refreshed only at boundaries, a chat you have left idle
+Because the file is refreshed only when the chat exits, a chat you have left idle
 since an upgrade keeps the shape it was written in, even though the running
 buffer now renders newer features.  ~M-x agent-org-transcript-sync~ catches the
 file up /now/, with no new prompt: it rebuilds the metadata block and rewrites

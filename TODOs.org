@@ -378,7 +378,7 @@ requires =ert-x= for =ert-with-temp-directory=.
 
 ** DONE Sync the transcript file on demand, with the current rendering
 User order: "Add option to sync transcript files based on latest features."
-The transcript is a mirror refreshed only at turn boundaries, so a chat left
+The transcript is a mirror refreshed only when the chat exits, so a chat left
 idle since an upgrade keeps the /file/ in the shape it was written, even though
 the running /buffer/ now renders newer features (a rebuilt header, a changed
 drawer, a new keyword set).  The option is one command that forces that mirror
@@ -396,7 +396,8 @@ to catch up NOW, no new prompt:
   It does NOT override =agent-org-transcribe= nil or a session with no id yet:
   FORCE asks the mirror to catch up, never to keep a file the user turned off,
   so the command says so rather than writing silently anyway.  The arg defaults
-  nil, so all nine existing boundary call sites are unchanged.
+  nil; since transcripts are written only on exit, the normal callers are the
+  kill-buffer hook, the kill-emacs hook and this command.
 - Honest scope: this re-/mirrors/ the buffer, it does not re-/render/ it.  An
   exchange the running build never painted keeps the shape it arrived in.  To
   rebuild an old conversation's /body/ from the wire you RESUME the session
@@ -883,11 +884,17 @@ BUFFER is gone; the region in the chat is the surface.
 Suite: 316 green.  CONVENTIONS.md 17 and 20.
 
 ** TODO Later --- still worth porting, not "basic"
-** TODO Steer --- inject into the live turn
+** DONE Steer --- inject into the live turn
 agent-shell's =agent-shell-prompt-steer= sends a mid-turn message via
 =agent-shell-experimental--send-steering= (agent-shell.el).  Needs ACP
 support for messages during =:streaming=; until then the queue covers
 the need.
+/Deepseek:/ landed 2026-12-15 --- =agent-org-steer= (=C-c a S=) and
+=agent-org-interrupt-and-resume= (=C-c a R=).  Steering uses the
+=session/steering= ACP extension when advertised at =initialize=
+(=_meta.steering.supported=), falling back to =session/cancel= + a fresh
+=session/prompt= on declined/unsupported outcomes; interrupt-and-resume
+cancels a streaming turn and drains the queue.  ERT green 483/483.
 
 ** TODO Fork session
 =agent-shell-fork= (agent-shell.el:1621) branches history into a new
