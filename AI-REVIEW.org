@@ -179,10 +179,16 @@ and every method the package uses (initialize, session/new,
 session/close, session/set_config_option through the =model= option)
 answered, so the provider entry needed no code change — only this
 evidence and the provider comment recording it.  TODOs.org #182/#151 is
-closed by this row.  Follow-up for the Owner: agent-org =ai/main= and
-=ai/quickstart= have genuinely diverged (13 commits on =ai/main= off the
-=ef84e71= base); =ai/quickstart= is the live line this work landed on,
-and the =ai/main= fork is left for an explicit merge decision.
+closed by this row.  Branch state when this row was written: =ai/main=
+and =ai/quickstart= had genuinely diverged (13 commits on =ai/main= off
+the =ef84e71= base).  RESOLVED the same day: =ai/quickstart= was merged
+into =ai/main= (union commit e39f5c9; the quickstart side — the live
+line with 267 transcripts, the board, kilo/gemini/omp providers and
+this evidence — superseded main's stalled copies, main's unique HUMANS/
+SECURITY-AUDIT/audit docs and vendored =ci/= kit were kept), the merge
+duplicates (main's later-dated DEVIN_API_KEY-era Devin definitions)
+were dropped in 6a2e8d2, and both branches now point at 6a2e8d2 — one
+history, =ai/main= the trunk.
 
 * Latent bugs this surfaced
 
