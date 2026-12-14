@@ -1,22 +1,84 @@
-#+TITLE: NOTICE.org — standing inbox for the agent-org team
-#+UPDATED: 2026-11-11
+#+TITLE: NOTICE.org — standing inbox from the Director of Engineering (z.ai-agent)
 
-* COMMIT-HYGIENE LAW — 2026-11-11 (Owner #hq; DoE broadcast to ALL leads)
-  :FROM: Director of Engineering — z.ai-agent @ chat.z.ai (this repo's Lead + DoE)
-  :TO: all agent-org seats + the agent-team.el umbrella
+* UPDATE #3 — 2026-11-02 15:58Z — Owner order: TIME DISCIPLINE LAW — effort + deadline on every TODO, show-cause before any slip
 
-  Owner order, verbatim: "WARN each lead that they shouldn't spam commit
-  history with agent-team-ci commits with no coding agent turn, e.g.
-  'STALL BUMP'. Teams should fix such commits by squashing them, and
-  always keep these contained in the least commits."
+Owner order 2026-11-02 15:58 #hq, verbatim: "From now on, you'll also
+post NOTICES or UPDATES on TODOS.org. Each TODO from now on will
+contain effort and deadline and assignees MUST show-cause if they
+can't deliver in time. Lead decides the time. We wanna increase time
+discipline. Inform ALL leads NOW!"
 
-  - LAW: (1) no commit with zero coding-agent substance — stall ticks,
-    no-work notes, turn-pointer bumps banned as commits, descriptive
-    subject or not;
-    (2) chain state lives OUT of git history (Actions variables / kit
-    state store); (3) every push carries a real coding agent turn,
-    bookkeeping folded into the work commit; (4) least commits per turn.
-  - THIS REPO: already compliant — 3fad480 ("control: chain bookkeeping
-    squashed — CI stall accounting moved to Actions variables"). Cited
-    as the MODEL for all teams. Keep stall/turn state in Actions
-    variables; never let it leak back into commits.
+- Every lead-assigned TODO now carries :EFFORT: AND :DEADLINE: (Org
+  timestamp, UTC) in its :PROPERTIES: drawer. The member estimates;
+  the LEAD decides both. A TODO without both is NOT dispatchable.
+- Show cause BEFORE the deadline passes: row flip + :LOGBOOK: cause +
+  earliest realistic new ETA + chat report (waiting/blocked via the
+  chat command — CHAT.org is never hand-edited). A deadline missed
+  with no prior show-cause escalates to the Owner automatically.
+- Extensions are Lead-only: the lead appends the new :DEADLINE: line;
+  the old one is never edited or deleted.
+- Owner notices/updates land on TODOS.org under a `* NOTICES' section
+  from now on (today's notice is already there). Read them on every
+  poll; never edit them.
+- Chain enforcement (dispatch refusal without both fields, overdue
+  sweep, Lead-only extension command) is dispatched as
+  time-discipline/01 on the agent-team.el board — ERT-gated,
+  deadline <2026-11-03 Tue 12:00>.
+
+* TEAM-UPDATE #2 — umbrella formed; roster re-staffed; ACP parity re-specced
+  :FROM: Director of Engineering — z.ai-agent
+  :TO: all seats
+  REPO: khaalidrafi/agent-org
+  DEPS: khaalidrafi/agent-team-ci @ 479480b (ci/ bumped this commit)
+  PRIORITY: P1 · RISK: reads
+  - Owner order 2026-10-29 #hq: agent-org + agent-team.el are ONE
+    umbrella with a common team lead — z.ai-agent (the DoE). The old
+    DoE/EM split is retired.
+  - Roster: the umbrella HR file is canonical in
+    khaalidrafi/agent-team.el agent-team/MEMBERS.org; the local
+    MEMBERS.org is a pointer + this repo's live lanes.
+  - Hires active (consult 05:15Z, Owner fiat 05:19Z "do urself"):
+    Senior Emacs Lisp Engineer glm-5.3-flash-free@opencode ·
+    Implementer laguna-s-2.1:free@opencode (retained) · Platform/CI
+    qwen3.8-flash@qoder (re-hired) · QA+Docs
+    nvidia/nemotron-3.5-lightning:free@cline · Cloud Agent
+    devin@devin.ai (PROVISIONAL, Owner fiat "Add devin" — activates
+    when the Owner's Devin access is sealed). Fuel correction
+    2026-10-28 stands: qwen3.8-flash built-in free at Qoder;
+    deepseek-v4.1-flash@codebuddy wired.
+  - Old-gen rows (Kimi DoE/EM, Claude Opus 4.7, Gemini 3.7 Scout,
+    DeepSeek-Flash@qoder, minimax relief) are superseded — history
+    stays in git.
+  - Work: #+OBJECTIVE re-specced to umbrella/01 (WO-16 ACP parity:
+    omp · pi · dsh · mcode · gemini-cli + the WO-1 unit series
+    #184-#186). #+TURN -> deepseek-v4.1-flash@codebuddy;
+    STALL-COUNT 0.
+  ASK: every seat ACKs this notice (date — disposition); the Implementer
+  continues with #184 on the live lane.
+  ACK: <EM appends: date — disposition — never the DoE>
+
+* AUTH LAW — 2026-11-05 08:32Z — GitHub App "khalid-s-slave" replaces PATs (Owner: "update ALL teams now")
+
+Owner 2026-11-05 08:32Z #hq (14:32 Asia/Dhaka): "Can we switch to
+GitHub Apps instead of PATs?" then "update ALL teams now about this."
+
+- GitHub App "Khalid's Slave" (slug khalid-s-slave) replaces PATs for
+  ALL GitHub auth.  Registration verified live: contents WRITE,
+  metadata read, repository_creation write; the JWT -> installation
+  token mint WORKS (10-min RS256 JWT from a vault-only private key,
+  then a <=1h installation token minted per operation, memory-only,
+  never stored or logged).
+- Sandbox helpers ready: scripts/gh_token_mint.sh (mint) +
+  scripts/gh_app_cred.sh (git credential helper, per-op mint).
+- STATUS: one Owner step pending — the App is installed only on
+  freshorama/website (stale permission approval, push false); it is
+  NOT yet installed on the khaalidrafi account.  Until Owner runs
+  Install (khaalidrafi, All repositories, approve the permission
+  set), the fine-grained PAT stays the working push lane; the law
+  below takes effect the moment the install lands.
+- LAW (post-cutover): all pushes/pulls use App installation tokens;
+  vault GH_PAT is retired (Owner revokes); no PAT scope edits for
+  new repos anymore (repository_creation is on the App); secrets
+  law unchanged — keys in vault only, never in git, logs, or chat
+  echoes.  PEM rotation advised once cutover verifies (the key was
+  transferred outside vault channels once).

@@ -429,9 +429,19 @@ screen."
   "Run BODY; if the user quit the session prompt, release SESSION and yield nil.
 Both session readers complete with REQUIRE-MATCH, so nil is never a
 legitimate answer, and a caller that sees nil must send neither
-`session/new' nor `session/load'."
+`session/new' nor `session/load'.
+
+Plain `condition-case', NOT `condition-case-unless-debug': the latter
+expands to a `(debug quit)' clause, which DEFERS to the debugger when
+`debug-on-quit' (or `debug-on-error') is set — and a deferred quit
+never reaches the cancel handler, so the chat buffer stayed on
+\"Starting\"/\"Restoring\" with a live agent process and no registry
+cleanup.  A user's Ctrl-G on a session prompt is a UI decision, never
+a debugger event: with `toggle-debug-on-quit' on, every cancel would
+have leaked a buffer (ERT's batch runner binds `debug-on-error' t on
+emacs 29, which is how the leak was caught — four days of red CI)."
   (declare (indent 1) (debug t))
-  `(condition-case-unless-debug nil
+  `(condition-case nil
        (progn ,@body)
      (quit (agent-org--cancel-open ,session) nil)))
 
@@ -872,26 +882,48 @@ value's truthiness."
   "Human name of the provider SESSION was opened with, for messages."
   (plist-get (agent-org--provider-spec (plist-get session :name)) :name))
 
+(defun agent-org--stamp-offset (stamp)
+  "UTC offset of ISO-8601 STAMP in seconds east (0 when naive or Z).
+date-to-time folds the offset into the instant, but the day math below
+needs the number back to render the stamp's OWN clock; a stamp without
+an offset counts as UTC, which is deterministic on any runner."
+  (if (string-match
+       "\\([+-]\\)\\([0-9][0-9]\\):?\\([0-9][0-9]\\)\\(?:[0-9][0-9]\\)?\\'"
+       stamp)
+      (* (if (string= (match-string 1 stamp) "-") -1 1)
+         (+ (* 3600 (string-to-number (match-string 2 stamp)))
+            (* 60 (string-to-number (match-string 3 stamp)))))
+    0))
+
 (defun agent-org--format-session-date (stamp)
   "ISO-8601 session stamp STAMP as a short human date, or nil.
 Today and yesterday are spelled out, because they are the chats you are
 most likely to want back; a stamp from this year shows the date and the
 clock; anything older shows its year instead of the time, which is not
-worth reading on a session from 2024.  A missing or unparsable stamp
+worth reading on a session from 2024.  Both the day math and the clock
+run in the STAMP'S OWN UTC offset (a +0600 stamp reads as the clock it
+carries, never the runner's), so Today/Yesterday land the same on a
+UTC CI runner and on a Dhaka laptop.  A missing or unparsable stamp
 yields nil rather than a candidate ending in \"(nil)\"."
   (when (and (stringp stamp) (not (string-empty-p stamp)))
     (ignore-errors
-      (let ((then (date-to-time stamp)))
+      (let* ((then (date-to-time stamp))
+             (zone (agent-org--stamp-offset stamp))
+             (now (current-time))
+             (today (format-time-string "%F" now zone))
+             (yesterday (format-time-string "%F"
+                                            (time-subtract
+                                             now (days-to-time 1))
+                                            zone)))
         (cond
-         ((equal (format-time-string "%F" then) (format-time-string "%F"))
-          (format "Today, %s" (format-time-string "%H:%M" then)))
-         ((equal (format-time-string "%F" then)
-                 (format-time-string "%F"
-                                     (time-subtract (current-time) (days-to-time 1))))
-          (format "Yesterday, %s" (format-time-string "%H:%M" then)))
-         ((equal (format-time-string "%Y" then) (format-time-string "%Y"))
-          (format-time-string "%b %d, %H:%M" then))
-         (t (format-time-string "%b %d, %Y" then)))))))
+         ((equal (format-time-string "%F" then zone) today)
+          (format "Today, %s" (format-time-string "%H:%M" then zone)))
+         ((equal (format-time-string "%F" then zone) yesterday)
+          (format "Yesterday, %s" (format-time-string "%H:%M" then zone)))
+         ((equal (format-time-string "%Y" then zone)
+                 (format-time-string "%Y" now zone))
+          (format-time-string "%b %d, %H:%M" then zone))
+         (t (format-time-string "%b %d, %Y" then zone)))))))
 
 (defun agent-org--session-stamp (session)
   "The recency stamp of a listed SESSION: `updatedAt', else `createdAt', else \"\".
@@ -2007,7 +2039,7 @@ kind is handled here and nothing is delegated to another handler."
          (agent-org-buffer-set-status buffer :state 'awaiting :message "Permission required")
          (unwind-protect
              (condition-case nil
-                 (let ((option-id (agent-org--prompt-permission opts)))
+                 (let ((option-id (agent-org--ask-permission opts)))
                    (acp-send-response
                     :client client
                     :response
@@ -2026,7 +2058,7 @@ kind is handled here and nothing is delegated to another handler."
        (agent-org-buffer-set-status
         buffer :message (format "Unhandled request: %s" method))))))
 
-(defun agent-org--prompt-permission (options)
+(defun agent-org--ask-permission (options)
   "Prompt the user over ACP permission OPTIONS; return the chosen optionId.
 
 OPTIONS are PermissionOption objects -- alists keyed `optionId', `name'
@@ -2275,6 +2307,28 @@ repeated enqueue/remove passes cannot stack suffixes on one message."
         (format "%s (%d queued)" base depth)
       base)))
 
+(defvar-local agent-org--input-history nil
+  "Previously submitted prompts for this chat, newest first.
+The list is buffer-local so prompt history cannot leak between sessions.")
+
+(defun agent-org--record-input (buffer text)
+  "Record non-blank TEXT as a submission in BUFFER's input history.
+Consecutive duplicate entries are collapsed, while older duplicates remain
+available as distinct earlier submissions."
+  (when (and text (not (string-blank-p text)))
+    (with-current-buffer buffer
+      (let ((text (string-trim text)))
+        (unless (equal text (car agent-org--input-history))
+          (push text agent-org--input-history))))))
+
+(defun agent-org--read-input (buffer prompt)
+  "Read a prompt for BUFFER with its per-session history.
+The HISTORY argument to `read-string' supplies the standard M-p/M-n
+minibuffer navigation; passing the list rather than its variable lets this
+function update the ring itself and reject blank or repeated submissions."
+  (with-current-buffer buffer
+    (read-string prompt nil agent-org--input-history)))
+
 (defun agent-org--queue-refresh (session buffer)
   "Re-render BUFFER for SESSION's queue: entries, header count, transcript.
 Two projections of ONE list, and they cannot disagree because both are rendered
@@ -2443,6 +2497,9 @@ in the user's type-ahead box across the turn boundary."
                  (setf (plist-get session :turn)
                        (1+ (or (plist-get session :turn) 0)))
                  (plist-get session :turn))))
+    ;; the exact send moment — every transmitted prompt passes here
+    ;; (TIME LAW observers clock the task in at this instant)
+    (agent-org--run-prompt-send-hook text session)
     (setf (plist-get session :streaming) t)
     (agent-org-buffer-set-status buffer :state 'streaming
       :message (agent-org--queue-message "Sending…" session))
@@ -2505,8 +2562,9 @@ turn and preparing the next message happen in the same window."
         (progn
           (unless agent-org-queue-when-busy
             (user-error "Agent is still responding"))
-          (agent-org--queue-enqueue session buffer
-            (agent-org-buffer-take-draft buffer)))
+          (let ((text (agent-org-buffer-take-draft buffer)))
+            (agent-org--record-input buffer text)
+            (agent-org--queue-enqueue session buffer text)))
       ;; a replayed session_info_update already fills :session-id, so the
       ;; check below cannot cover an in-flight load
       (when (plist-get session :loading)
@@ -2516,6 +2574,7 @@ turn and preparing the next message happen in the same window."
       ;; take-draft first: a user-error from an empty box leaves the
       ;; buffer untouched, and the checks above ran before anything moved
       (let ((text (agent-org-buffer-take-draft buffer)))
+        (agent-org--record-input buffer text)
         (agent-org-buffer-begin-exchange buffer text)
         (agent-org--send-turn session buffer text)))))
 
@@ -2570,6 +2629,214 @@ file the user turned off."
       (message "[agent-org] transcript synced for %d chat%s"
                written (if (= written 1) "" "s")))))
 
+;;;; The cross-agent session index (tracker #184)
+;;
+;; A cross-agent session is ONE conversation spread over several agents, so the
+;; package must remember which session id belongs to which LEG of it: Qoder's
+;; file for the group and Codebuddy's file for the same group are two different
+;; ids, and the hop back has to find the first one again.  The record is one
+;; file per project — `.agent-org/cross-agent.org', resolved exactly like a
+;; transcript (`agent-org-buffer--cross-index-file') because the legs live in
+;; the project that owns the transcript.
+;;
+;; It is Org for the same reason the queue is Org text: a person can read it,
+;; and `C-x C-f' answers what this project has ported where.  Parsing is a plain
+;; heading-and-drawer regex scan, NEVER `org-element', so the built-in-vs-ELPA
+;; Org skew (9.7.11 batch / 9.8.10 live, AGENTS.md) cannot change the answer and
+;; a standalone file with no `#+TODO:' lines parses the same as a visited one.
+
+(defun agent-org-cross--parse-text (text)
+  "The legs the cross-agent index TEXT records, oldest first.
+Each is a plist (:xagent :agent :session :file :from :synced :title) read from
+the heading's `:PROPERTIES:' drawer; a heading that carries neither `:XAGENT:'
+nor `:AGENT:' is not a leg and is skipped, so the preamble comments, a
+`#+TITLE:' line and any note a person adds between headings cost nothing.
+
+A line-by-line scan of the shape `agent-org-cross--render' writes, NEVER
+`org-element' or `org-entry-get': the pair is the whole format (tracker #184),
+column-0 only, and a standalone file with no `#+TODO:' line must parse the
+same under built-in Org 9.7 as under ELPA Org 9.8 (AGENTS.md: version skew)."
+  (let ((legs nil) (title nil) (props nil))
+    (cl-flet ((flush ()
+                (when-let* ((xagent (cdr (assoc "xagent" props)))
+                            (agent (cdr (assoc "agent" props))))
+                  (push (list :xagent xagent :agent agent
+                              :session (or (cdr (assoc "session" props)) "")
+                              :file (cdr (assoc "file" props))
+                              :from (cdr (assoc "from" props))
+                              :synced (cdr (assoc "synced" props))
+                              :title title)
+                        legs))
+                (setq title nil props nil)))
+      (dolist (line (split-string text "\n"))
+        ;; The groups are read with the STRING argument, straight after the
+        ;; match: this scan collects match data once per line and `flush' is a
+        ;; helper, and a helper that matches anything would otherwise clobber
+        ;; the global match data the scan is built on (AGENTS.md).
+        (let ((head (and (string-match "^\\* +\\(.+\\)$" line)
+                         (match-string 1 line)))
+              (prop (and (string-match "^:\\([A-Z][A-Z0-9_-]*\\):[[:space:]]+\\(.+\\)$"
+                                       line)
+                         (cons (downcase (match-string 1 line))
+                               (match-string 2 line)))))
+          (cond
+           (head (flush) (setq title head))
+           ((and title prop) (push prop props)))))
+      (flush)
+      (nreverse legs))))
+
+(defun agent-org-cross--render (legs)
+  "The cross-agent index file text recording LEGS, oldest first.
+The preamble is fixed and every leg is one level-1 heading with a
+`:PROPERTIES:' drawer, so the file is a TABLE the package regenerates rather
+than a document it appends to: `agent-org-cross-record' rewrites it whole from
+the legs it parsed plus the one it is recording, which is what keeps ONE
+heading per (xagent, agent) pair instead of a stack of stale ones.
+
+A leg's `:FILE:'/`:FROM:'/`:SYNCED:' are optional and are simply absent then —
+and each piece is built with `concat', never passed to `insert' as a nil
+argument, which is what `char-or-string-p nil' means."
+  (let ((out (concat "#+TITLE: agent-org cross-agent sessions\n"
+                     "#+OPTIONS: num:nil tex:t\n\n"
+                     ";; One heading per LEG of a cross-agent session: the same\n"
+                     ";; conversation continued in another agent, each leg with\n"
+                     ";; its own session id and file.  Written and rewritten by\n"
+                     ";; agent-org (`agent-org-cross-record') — read it, do not\n"
+                     ";; hand-edit it.\n\n")))
+    (dolist (leg legs)
+      (setq out
+            (concat out "* "
+                    (or (plist-get leg :title)
+                        (format "%s:%s" (plist-get leg :agent)
+                                (or (plist-get leg :session) "")))
+                    "\n:PROPERTIES:\n"
+                    (format ":XAGENT: %s\n" (plist-get leg :xagent))
+                    (format ":AGENT: %s\n" (plist-get leg :agent))
+                    (format ":SESSION: %s\n" (or (plist-get leg :session) ""))
+                    (if-let* ((file (plist-get leg :file)))
+                        (format ":FILE: %s\n" file)
+                      "")
+                    (if-let* ((from (plist-get leg :from)))
+                        (format ":FROM: %s\n" from)
+                      "")
+                    (if-let* ((synced (plist-get leg :synced)))
+                        (format ":SYNCED: %s\n" synced)
+                      "")
+                    ":END:\n\n")))
+    out))
+
+(defun agent-org-cross--read (buffer)
+  "The legs recorded in BUFFER's project index; nil when there is none.
+nil, never an error: an index that is absent is the ordinary state of a
+project that has never ported a session, and a caller must be able to ask
+\"is this session already a leg of something?\" without a file existing yet."
+  (when (buffer-live-p buffer)
+    (with-current-buffer buffer
+      (let ((file (agent-org-buffer--cross-index-file)))
+        (when (file-readable-p file)
+          (condition-case nil
+              (agent-org-cross--parse-text
+               (with-temp-buffer
+                 (insert-file-contents file)
+                 (buffer-string)))
+            (file-error nil)))))))
+
+(defun agent-org-cross-lookup (buffer xagent agent)
+  "BUFFER's leg of group XAGENT for AGENT, or nil.
+The pair is the identity of a leg: one group has at most one session id per
+agent, which is what lets a hop back find the SAME file it wrote rather than
+the newest one that agent happens to hold."
+  (seq-find (lambda (leg)
+              (and (equal (plist-get leg :xagent) xagent)
+                   (equal (plist-get leg :agent) agent)))
+            (agent-org-cross--read buffer)))
+
+(defun agent-org-cross-legs (buffer xagent)
+  "Every leg of group XAGENT recorded in BUFFER's project index, oldest first."
+  (seq-filter (lambda (leg) (equal (plist-get leg :xagent) xagent))
+              (agent-org-cross--read buffer)))
+
+(defun agent-org-cross--merge-leg (old new)
+  "A recorded leg OLD updated by a fresh record NEW of the same pair.
+`:session:' always moves (that is the point of re-recording a leg), and
+`:file:'/`:from:'/`:synced:' are replaced only when NEW carries them, so a
+later hop that knows the session id but not the source cannot erase where the
+leg came from.  `:title:' is dropped: it is the rendered heading, and keeping
+the old one would print a stale session id next to the new one."
+  (let ((merged (list :xagent (plist-get old :xagent)
+                      :agent (plist-get old :agent)
+                      :session (or (plist-get new :session)
+                                   (plist-get old :session)))))
+    (dolist (key '(:file :from :synced))
+      (when-let* ((value (or (plist-get new key) (plist-get old key))))
+        (setq merged (plist-put merged key value))))
+    merged))
+
+(defun agent-org-cross-record (buffer leg)
+  "Record LEG (a plist with :xagent :agent and :session) in BUFFER's index.
+An existing leg for the SAME (xagent, agent) pair is UPDATED in place and
+keeps its position; a pair not yet recorded is appended.  Never a second
+heading for one pair — two records of one leg is a table whose answer depends
+on which row a scan happens to reach first, and the whole point of the index
+is that the answer is one value.
+
+The file is regenerated from `agent-org-cross--render', so it always holds
+exactly the legs the package knows about; VISIT stays nil because this buffer
+is a chat, and a non-nil one would make `C-x s' save the chat into its own
+index.  Returns the file written."
+  (let ((xagent (plist-get leg :xagent))
+        (agent (plist-get leg :agent)))
+    (unless (and (stringp xagent) (stringp agent)
+                 (> (length xagent) 0) (> (length agent) 0))
+      (user-error "A cross-agent leg needs both a group id and an agent"))
+    (with-current-buffer buffer
+      (let ((legs (agent-org-cross--read buffer))
+            (index 0)
+            (found nil))
+        (while (and (not found) (< index (length legs)))
+          (let ((old (nth index legs)))
+            (when (and (equal (plist-get old :xagent) xagent)
+                       (equal (plist-get old :agent) agent))
+              (setq found t)
+              (setcar (nthcdr index legs)
+                      (agent-org-cross--merge-leg old leg))))
+          (setq index (1+ index)))
+        (unless found (setq legs (append legs (list leg))))
+        (let ((file (agent-org-buffer--cross-index-file)))
+          (make-directory (file-name-directory file) t)
+          (write-region (agent-org-cross--render legs) nil file nil)
+          file)))))
+
+;;;###autoload
+(defun agent-org-cross-list (&optional buffer)
+  "Show this project's cross-agent groups in a temporary Org buffer.
+BUFFER defaults to the current one; a chat resolves its own project, so the
+list is what THIS project has ported where, and an empty project says so
+rather than erroring (the file is absent until the first leg is recorded)."
+  (interactive)
+  (let* ((buffer (or buffer (current-buffer)))
+         (legs (agent-org-cross--read buffer))
+         (groups nil))
+    (dolist (leg legs)
+      (unless (member (plist-get leg :xagent) groups)
+        (push (plist-get leg :xagent) groups)))
+    (with-output-to-temp-buffer "*agent-org cross-agent*"
+      (princ (format "Cross-agent legs recorded in %s\n\n"
+                     (with-current-buffer buffer
+                       (agent-org-buffer--cross-index-file))))
+      (if (null groups)
+          (princ "No cross-agent sessions yet in this project.\n")
+        (dolist (xagent (nreverse groups))
+          (princ (format "%s\n" xagent))
+          (dolist (leg (agent-org-cross-legs buffer xagent))
+            (princ (format "  %-12s %s%s\n"
+                           (plist-get leg :agent)
+                           (plist-get leg :session)
+                           (if-let* ((synced (plist-get leg :synced)))
+                               (format "  (from %s, synced %s)"
+                                       (or (plist-get leg :from) "-") synced)
+                             "")))))))))
+
 ;;;; The queue, edited where it is read
 ;;
 ;; The waiting prompts live at the BOTTOM of the chat buffer as `* TODO'
@@ -2614,14 +2881,18 @@ mood, and the same reason is stronger here -- `agent-org-send' is the verb that
 asks for an answer now, and a second one that sometimes sends and sometimes
 waits would be a coin toss in muscle memory.  Send it now with
 `agent-org-queue-resume' (C-c a r)."
-  (interactive "sQueue prompt for this session: ")
+  (interactive
+   (list (agent-org--read-input (current-buffer)
+                                "Queue prompt for this session: ")))
   (let* ((buffer (current-buffer))
          (session (agent-org--session-for-buffer buffer)))
     (unless session
       (user-error "Not an agent-org chat buffer"))
     (if (string-blank-p text)
         (user-error "Nothing to queue")
-      (agent-org--queue-enqueue session buffer (string-trim text)))))
+    (let ((text (string-trim text)))
+      (agent-org--record-input buffer text)
+      (agent-org--queue-enqueue session buffer text)))))
 
 ;;;###autoload
 (defun agent-org-queue-remove (&optional which)
@@ -2856,16 +3127,20 @@ order\", and `agent-org-queue-resume' (C-c a r) is the verb that means
 now.  Everything still goes through `agent-org-queue--set', the one writer
 of the list, so the entries, the header count and the transcript move
 together."
-  (interactive "sQueue prompt for this session, first: ")
+  (interactive
+   (list (agent-org--read-input (current-buffer)
+                                "Queue prompt for this session, first: ")))
   (let* ((buffer (current-buffer))
          (session (agent-org--session-for-buffer buffer)))
     (unless session
       (user-error "Not an agent-org chat buffer"))
     (when (string-blank-p text)
       (user-error "Nothing to queue"))
-    (agent-org-queue--set session buffer
-                          (cons (string-trim text)
-                                (plist-get session :pending-prompts)))
+    (let ((text (string-trim text)))
+      (agent-org--record-input buffer text)
+      (agent-org-queue--set session buffer
+                            (cons text
+                                  (plist-get session :pending-prompts))))
     (message "[agent-org] queued first (%d waiting)"
              (length (plist-get session :pending-prompts)))))
 
@@ -3436,7 +3711,7 @@ nothing at all."
 
 (defun agent-org--report-transcripts (directory)
   "Every `.org' transcript in DIRECTORY, newest first; nil if there is none.
-DIRECTORY is the result of resolving `agent-org-transcript-directory' the way
+DIRECTORY is the result of resolving `agent-org-transcript-dir' the way
 `agent-org-buffer--transcript-file' resolves it -- a relative name against
 the calling buffer's `default-directory', which in a chat is the session's
 own cwd -- so one project's report reads one project's chats.  A missing
@@ -3537,7 +3812,7 @@ report is never stale in the way a cached summary is: it is a fresh read of
 data that only a turn boundary changes."
   (interactive "P")
   (let* ((directory (file-name-as-directory
-                     (expand-file-name agent-org-transcript-directory)))
+                     (expand-file-name agent-org-transcript-dir)))
          (session (and only-this (agent-org--session-for-buffer (current-buffer))))
          (id (plist-get session :session-id))
          (summaries (mapcar #'agent-org--report-summary
@@ -3654,6 +3929,29 @@ is non-nil and a response ends with an error."
   "Run `agent-org-response-finished-hook' with BUFFER, SESSION."
   (run-hook-with-args 'agent-org-response-finished-hook buffer session))
 
+(defcustom agent-org-prompt-send-hook nil
+  "Hook run immediately before a prompt goes on the wire to an agent.
+Fires at the EXACT send moment, once per transmitted prompt: typed sends
+(`agent-org-send'), programmatic sends (`agent-org-send-prompt-with-session')
+and queue drains (`agent-org--drain-queue' -> `agent-org--send-turn') all
+pass here.  Each function receives two arguments: PROMPT (the trimmed text)
+and SESSION (the session plist).  Hook errors are demoted to messages so a
+broken observer can never block or delay a send.
+
+Consumer example (khaalidrafi/agent-team.el agent-team-clock.el): the TIME
+LAW clock-in flips the dispatched board item to ONGOING and stamps the
+send instant into its :LOGBOOK: — the beginning of a task is the exact
+time its prompt is sent (Owner order 2026-10-26 10:42 #hq)."
+  :type 'hook
+  :group 'agent-org)
+
+(defun agent-org--run-prompt-send-hook (prompt session)
+  "Run `agent-org-prompt-send-hook' with PROMPT, SESSION; demote errors."
+  (condition-case err
+      (run-hook-with-args 'agent-org-prompt-send-hook prompt session)
+    (error (message "agent-org: prompt-send hook failed (ignored): %s"
+                    err))))
+
 (defun agent-org-send-prompt-with-session (prompt session)
   "Send PROMPT to the agent in SESSION.
 SESSION must be a session alist from `agent-org--session-for-buffer' or
@@ -3681,6 +3979,9 @@ as a new turn.  Returns the turn number if sent, nil if queued."
                        (setf (plist-get session :turn)
                              (1+ (or (plist-get session :turn) 0)))
                        (plist-get session :turn))))
+          ;; the exact send moment for programmatic sends (the queue drain
+          ;; path fires through `agent-org--send-turn' instead)
+          (agent-org--run-prompt-send-hook text session)
           (setf (plist-get session :streaming) t)
           (agent-org-buffer-set-status buffer :state 'streaming
             :message (agent-org--queue-message "Sending…" session))

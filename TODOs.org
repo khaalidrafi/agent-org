@@ -343,7 +343,7 @@ state of every call, and it would be a second renderer (CONVENTIONS.md
 §9: never add one).  Mirror also means the unsent draft is excluded by
 the same marker that protects it from a streaming turn.
 
-- =agent-org-transcribe= (default t) and =agent-org-transcript-directory=
+- =agent-org-transcribe= (default t) and =agent-org-transcript-dir=
   (default the RELATIVE =.agent-org=, resolved against the chat buffer's
   =default-directory= — so each project keeps its own transcripts; an
   absolute setting is one global pool), created on the first write.
@@ -734,7 +734,7 @@ reads buffer-local nil with the global default still =t=.
 The user's report, live on OpenCode and MiniMax: "a weird =Allow?= prompt in
 the minibuffer which provides two options - Cancel and =nil=."
 
-=agent-org--prompt-permission= built its candidates with =(map-elt o 'label)=
+=agent-org--ask-permission= built its candidates with =(map-elt o 'label)=
 and =(map-elt o 'id)=.  ACP sends neither: a PermissionOption is
 =((optionId . "allow_once") (name . "Allow once") (kind . "allow_once"))=
 ([[https://agentclientprotocol.com/protocol/schema#permissionoption]]), so both
@@ -752,7 +752,7 @@ Fixed as three changes in agent-org.el:
   errors on both and on neither) --- instead of comparing a sentinel string;
 - the tests stub =completing-read=, not the prompter.
   =test-agent-org-permission-quit-sends-cancelled= stubbed
-  =agent-org--prompt-permission= itself, so it never ran the key extraction:
+  =agent-org--ask-permission= itself, so it never ran the key extraction:
   same lesson as the acp-client alist in AGENTS.md --- a stub that does not
   mirror the dependency's data shape makes the suite test the stub.
 
@@ -901,7 +901,7 @@ agent-shell reuses comint's =comint-input-ring=
 equivalent.
 
 ** TODO Permission prompts without blocking
-=agent-org--prompt-permission= uses =completing-read= inline (blocks the
+=agent-org--ask-permission= uses =completing-read= inline (blocks the
 process filter).  agent-shell surfaces them in its UI; a deferred,
 buffer-local accept/deny affordance would keep the chat responsive.
 
@@ -982,7 +982,7 @@ prompt now goes out as TWO ACP text blocks:
 byte-compile clean; three mutations each seen to break 3, 6 and 8 tests.
 
 ** DONE One heading per exchange, the answer a quote block, authored by the model
-User order: "From now on, there will be ONE heading for each prompt-response
+User order: "From now on, there will be ONE heading for each prompt/response
 pair. The heading will contain the prompt. And, the response should be contained
 in an Org quote block, with the narrator/author as the model name. Read Org
 manual on how to set the author of a quote in a quote template."
@@ -1819,7 +1819,7 @@ scheduled work yet; the point is the option set.
   (org-contrib/org-velocity.org "The interface")
 
 ** Prompt and queue ergonomics
-- A prompt-template library (key + Org body with slots) completed into the queue,
+- A prompt template library (key + Org body with slots) completed into the queue,
   optionally with =- [ ]= checklist steps the agent is told to tick off.
   (org-faq.org capture-template backquote trick; org-checklist.org; org-hacks.org
   "Integrate Org Capture with YASnippet")
@@ -1908,7 +1908,52 @@ written by the block builder, so a change alerts for exactly ONE turn.
 - Docs still to fold in (NOT done): the §18 bullet in AGENTS.md and CONVENTIONS.md,
   README.org, AI-REVIEW.org.
 
-** TODO Cross-agent sessions --- Qoder ⇄ Codebuddy (the urgent one; design DONE, code NOT started)
+** PROGRESS Cross-agent sessions --- Qoder ⇄ Codebuddy (the urgent one; design DONE, code NOT started)
+:LOGBOOK:
+- Unit #184 (the mapping store) LANDED [2026-10-28 Wed 17:09 UTC]
+  =agent-org-cross--parse-text= / =--render= (the format pair, a plain
+  heading-and-drawer scan — never =org-element=), =agent-org-cross--read=,
+  =agent-org-cross-lookup=, =agent-org-cross-legs= and
+  =agent-org-cross-record= in agent-org.el, with the pool path helpers
+  =agent-org-buffer--cross-index-file= / =--cross-index-p= and the new
+  =agent-org-cross-index-file= option in agent-org-buffer.el.  DEVIATIONS from
+  the plan below, both measured: (a) every reader takes the CHAT BUFFER as its
+  first argument, because the index path must resolve against the chat's
+  =default-directory= (the =agent-org-review-teach-lessons-file:129= mistake is
+  exactly what an argument-less reader would make); (b) a parsed leg also
+  carries =:title=, the heading text the renderer wrote, so a leg a person
+  renamed survives a re-render.  TWO BUGS the tests caught, both now pinned:
+  =insert= with a nil argument (an absent =:FILE:= crashed the writer with
+  =char-or-string-p nil= — the writer is a =concat= now), and a scan that read
+  =match-string= AFTER calling its own helper (the AGENTS.md match-data trap —
+  the groups are read from the STRING immediately after the match).
+  =agent-org-buffer--transcript-file-p= now excludes the index BY NAME, since
+  it lives in the same directory the pool is judged by: without that the index
+  would open read-only as a "mirror" and the transcripts report would list it
+  as a chat with no turns.
+  Evidence: byte-compile clean with =byte-compile-error-on-warn t=, ERT
+  453/453 (447 + 6 new), batch lane 15/15, 2026-10-28T17:08Z.
+- State "PROGRESS" from "TODO" [2026-10-28 Wed 17:05 UTC]
+  Unit #183 (parser) RE-AUTHORED and LANDED [2026-10-28]: the four earlier seats
+  wrote it and the unanchored secret guard rewrote its identifiers in transit
+  (board WO-1); the Lead anchored the guard (e47b488), so this segment re-wrote
+  the unit from that redacted tree (35d0e59) with clean names, and did NOT touch
+  any file the guard had damaged outside the unit's own scope.
+  In agent-org-buffer.el: =agent-org-buffer--transcript-text= extracted so the
+  writer and the sync check share ONE definition of "what the file should hold";
+  =agent-org-buffer-transcript-synced-p= comparing the FILE's bytes and never
+  =--transcript-cache=; and =agent-org-buffer-transcript-messages= parsing a
+  transcript to =(:role "user"|"assistant" :text …)= messages, oldest first —
+  classification positional in the package's own keyword defcustoms, never
+  =org-element=, so the 9.7.11/9.8.10 skew cannot bite.
+  MEASURED corrections to the plan below: a prompt's continuation lines are NOT
+  indented in a transcript (only a drawer body takes §3.3's one space), so no
+  un-indent step belongs in the parser; and the suite binds
+  =agent-org-activity-style= to =drawers= globally while the shipped default is
+  =headings= — the parser tests state =headings=, because only that style gives
+  an answer a =** WROTE= part to live in (the limit is documented in the parser).
+  #184 (mapping store), #185 (writers) and #186 (verbs + docs) still open.
+:END:
 User order, verbatim: "Urgently add a feature for cross-agent session handling by
 mapping the session IDs for EACH agent, for a cross-agent session… You'll take the
 Org transcript, confirm it's synced, then convert it to another agent's session
@@ -1969,7 +2014,7 @@ below are the whole plan, with the measurements already taken so nobody re-takes
   stays truthful while a person edits the file behind our back.  Missing/unreadable
   file → nil.  The convert command calls =agent-org-transcript-sync= (the forced
   re-mirror, agent-org.el:2513) when this answers nil, then reads the file.
-- =agent-org-buffer-transcript-messages (file)=: plists
+- =agent-org-buffer--transcript-lines (file)=: plists
   ='((:role "user" :text …) (:role "assistant" :text …))=, oldest first.  Rules:
   a level-1 heading opens an exchange; its text (=* RESPONDED foo= minus the leading
   state word, which is a word of =agent-org-prompt-todo-keywords=) plus the following
@@ -2086,6 +2131,9 @@ records this rule; CONVENTIONS.md §22 wording needs the same edit as the code.
   prompt headings carry TODO states, #175/#120 bold model prefix + =:MODEL:=
   property, #176/#150 CANCELLED on a killed prompt, #177/#126 steering port,
   #179/#132 transcript tamper validation + index dir, #180 dev-refresh live buffers,
-  #181/#134 split windows per chat, #182/#151 Opencode V2 provider.
+  #181/#134 split windows per chat.  #182/#151 Opencode V2 provider: CLOSED
+  2026-12-14 by live smoke — V2 is the default =opencode= (channel
+  =opencode2-bin= claims the plain name) and the existing entry works on it
+  unchanged; see AI-REVIEW.org "OpenCode V2 is the default =opencode=".
 - #127 is CLOSED by this handoff commit: the Arc 4 / Arc 5 pile is in, as ordered.
 

@@ -31,7 +31,7 @@
 (setq load-prefer-newer t)
 ;; The transcript writer is ON by default, and most fixtures below produce a
 ;; Ready session with an id — so without this guard every such test mirrors its
-;; chat into `agent-org-transcript-directory', which for a relative default is
+;; chat into `agent-org-transcript-dir', which for a relative default is
 ;; the directory the suite happens to be running in.  Measured: a full run
 ;; dropped 22 `sid-*.org' files in the package tree.  A test that cares about
 ;; the file says so with `ao--transcript-in', which turns the writer back on
@@ -60,6 +60,51 @@
 ;; requires: a `defcustom' re-sets its own default when its file loads, so the
 ;; same line above them would be silently thrown away.
 (setq agent-org-activity-style 'drawers)
+
+;;;; Input history
+
+(ert-deftest test-agent-org-input-history-records-submissions ()
+  "History keeps non-blank submissions and collapses adjacent duplicates."
+  (with-temp-buffer
+    (agent-org--record-input (current-buffer) "one")
+    (agent-org--record-input (current-buffer) "one")
+    (agent-org--record-input (current-buffer) " ")
+    (agent-org--record-input (current-buffer) "two")
+    (should (equal '("two" "one") agent-org--input-history))))
+
+(ert-deftest test-agent-org-input-history-is-per-session ()
+  "Two chat buffers never share prompt history."
+  (let ((first (generate-new-buffer " *agent-org-history-one*"))
+        (second (generate-new-buffer " *agent-org-history-two*")))
+    (unwind-protect
+        (progn
+          (agent-org--record-input first "one")
+          (agent-org--record-input second "two")
+          (should (equal '("one")
+                         (buffer-local-value 'agent-org--input-history first)))
+          (should (equal '("two")
+                         (buffer-local-value 'agent-org--input-history second))))
+      (kill-buffer first)
+      (kill-buffer second))))
+
+(ert-deftest test-agent-org-input-history-cycles-with-minibuffer-keys ()
+  "The prompt reader hands the session ring to `read-string' as its
+history argument, which is what drives M-p/M-n in interactive use.
+The stub stands in for the minibuffer: batch Emacs has no stdin, so a
+keyboard-macro replay dies with end-of-file (gate evidence 2026-10-31).
+With a plain list as HISTORY, M-p/M-n navigate the list; \"past the
+newest returns to fresh input\" is cons-cell (HIST . POS) semantics, so
+it is deliberately not asserted here."
+  (with-temp-buffer
+    (agent-org--record-input (current-buffer) "one")
+    (agent-org--record-input (current-buffer) "two")
+    (cl-letf* ((captured nil)
+               ((symbol-function 'read-string)
+                (lambda (_prompt _initial history &rest _)
+                  (setq captured history)
+                  (if (cdr history) (cadr history) ""))))
+      (should (equal "one" (agent-org--read-input (current-buffer) "Prompt: ")))
+      (should (equal '("two" "one") captured)))))
 
 ;;;; Provider registry
 
@@ -229,6 +274,173 @@ live process, so the kill hook stays silent."
       (should (eq 'cline (plist-get (agent-org--session-for-buffer buf) :name)))
       (kill-buffer buf))))
 
+(ert-deftest test-agent-org-devin-provider-present ()
+  "Devin (CognitionAI/devin-cli) serves ACP natively: `devin acp'.
+The same subcommand Zed, JetBrains and Xcode spawn (docs.devin.ai/cli/
+reference/commands); the ACP server honors only the credentials stored
+by `devin auth login' (WINDSURF_API_KEY serves Devin's cloud sessions,
+not local ACP — measured 2026-10-29).
+It fronts many models, so like OpenCode it pins nothing — DEVIN_MODEL,
+its documented default-model selector, passes through when the
+environment names it."
+  (let ((devin (agent-org--provider-spec 'devin)))
+    (should (equal (plist-get devin :name) "Devin"))
+    (should (equal (plist-get devin :command) '("devin" "acp")))
+    (should-not (plist-get devin :model))
+    (should (equal (plist-get devin :environment)
+                   #'agent-org-devin-environment))))
+
+(ert-deftest test-agent-org-devin-passes-only-what-it-needs ()
+  "Devin's environment is pass-through or nothing, like every provider here:
+WINDSURF_API_KEY (documented for Devin's cloud sessions — the local
+`devin acp' server does not accept it) and DEVIN_MODEL (its
+default-model selector) cross when
+present, and nothing — not even a blank — crosses when absent."
+  (let ((process-environment '("WINDSURF_API_KEY=" "DEVIN_MODEL=")))
+    (should-not (agent-org-devin-environment)))
+  (let ((process-environment '("WINDSURF_API_KEY=dvsk_headless"
+                               "DEVIN_MODEL=opus")))
+    (should (equal (agent-org-devin-environment)
+                   '("WINDSURF_API_KEY=dvsk_headless" "DEVIN_MODEL=opus"))))
+  (let ((process-environment '("WINDSURF_API_KEY=dvsk_headless")))
+    (should (equal (agent-org-devin-environment)
+                   '("WINDSURF_API_KEY=dvsk_headless")))))
+
+;;;; WO-17 — devin CI credential restore
+
+(ert-deftest test-agent-org-devin-credentials-land-at-the-cli-path ()
+  "A sealed DEVIN_CREDENTIALS_TOML becomes the file the CLI reads.
+`devin auth login' is a browser PKCE flow that cannot run in CI, while
+the local ACP server honors ONLY its output file (measured 2026-10-29:
+WINDSURF_API_KEY alone leaves `devin models' reporting \"Not logged
+in\"), so the CI lane carries the whole file in the environment and
+agent-org places it at the vendor path $HOME/.local/share/devin/
+credentials.toml before the spawn.  HOME is honoured from
+`process-environment', which is what makes a temp-HOME test possible.
+The MODES are the point, not decoration: the file must be 0600 and its
+directory 0700 BEFORE the bytes exist, because `write-region' ignores
+`default-file-modes' (measured 2026-10-30: a fresh write lands 0644) and
+a 0644 secret in a 0755 directory is readable by the whole machine for
+as long as it takes to chmod."
+  (ert-with-temp-directory home
+    (let ((process-environment
+           (list (concat "HOME=" home)
+                 "DEVIN_CREDENTIALS_TOML=[auth]\ntoken = \"sekret\"\n")))
+      (let ((written (agent-org-devin--restore-credentials)))
+        (should written)
+        (should (equal written
+                       (expand-file-name ".local/share/devin/credentials.toml"
+                                         home)))
+        (should (file-exists-p written))
+        ;; verbatim, so a token the vendor formats is not mangled here
+        (should (equal (with-temp-buffer
+                         (insert-file-contents written)
+                         (buffer-string))
+                       "[auth]\ntoken = \"sekret\"\n"))
+        (should (= #o600 (file-modes written)))
+        (should (= #o700 (file-modes (file-name-directory written))))
+        ;; nothing group- or other-accessible anywhere on the path
+        (should (zerop (logand (file-modes written) #o077)))
+        (should (zerop (logand (file-modes (file-name-directory written))
+                               #o077)))))))
+
+(ert-deftest test-agent-org-devin-credential-restore-is-no-op-unless-sealed ()
+  "Absent OR blank means touch nothing — the env-value law, enforced.
+Two distinct disasters this rail prevents: a lane whose secret was never
+sealed must not spawn with an empty credentials file (a blank write would
+erase a real `devin auth login' store on a developer's own machine), and
+a blank must not even reach the child as `VAR=' (see
+`agent-org--env-value').  Asserted against a temp HOME that already
+holds a login file, so the test fails if the file is opened at all."
+  (ert-with-temp-directory home
+    (let ((file (expand-file-name ".local/share/devin/credentials.toml" home)))
+      (make-directory (file-name-directory file) t)
+      (write-region "HUMAN-LOGIN" nil file nil 'nomessage)
+      ;; UNSET: no answer, no write, no chmod
+      (let ((process-environment (list (concat "HOME=" home))))
+        (should-not (agent-org-devin--restore-credentials))
+        (should (equal (with-temp-buffer (insert-file-contents file)
+                                         (buffer-string))
+                       "HUMAN-LOGIN"))
+        (should-not (agent-org-devin-environment)))
+      ;; BLANK: the same, and a blank never crosses into the environment
+      (let ((process-environment (list (concat "HOME=" home)
+                                       "DEVIN_CREDENTIALS_TOML=")))
+        (should-not (agent-org-devin--restore-credentials))
+        (should (equal (with-temp-buffer (insert-file-contents file)
+                                         (buffer-string))
+                       "HUMAN-LOGIN"))
+        (should-not (agent-org-devin-environment))))))
+
+(ert-deftest test-agent-org-devin-secret-never-rides-env-or-echo ()
+  "The credential goes to the file and NOWHERE else (SECRET LAW).
+Forwarding DEVIN_CREDENTIALS_TOML to the child would expose it in `ps'
+and /proc/PID/environ; a `message' of the content would put it in the
+echo area and any log of it.  So the sealed value must appear in neither
+the returned environment list nor any echo-area message the start path
+emits — only the NAME may be mentioned."
+  (ert-with-temp-directory home
+    (let ((process-environment
+           (list (concat "HOME=" home)
+                 "DEVIN_CREDENTIALS_TOML=sekret-value-42"
+                 "DEVIN_MODEL=opus"))
+          (file (expand-file-name ".local/share/devin/credentials.toml" home)))
+      (ao--capture-messages
+        (let ((env (agent-org-devin-environment)))
+          ;; DEVIN_MODEL still crosses; the credential does not
+          (should (equal env '("DEVIN_MODEL=opus")))
+          (should-not (seq-some (lambda (s) (string-match-p "sekret-value-42" s))
+                                env))
+          (should-not (seq-some (lambda (s) (and s (string-match-p "sekret-value-42" s)))
+                                ao--messages))
+          ;; and it IS in the file, which is the only place it may live
+          (should (file-exists-p file))
+          (should (equal (with-temp-buffer (insert-file-contents file)
+                                           (buffer-string))
+                         "sekret-value-42")))))))
+
+(ert-deftest test-agent-org-devin-credential-write-failure-is-loud ()
+  "A HOME that cannot hold the file must stop the spawn, not mute it.
+Measured 2026-10-29: a `devin acp' with no credential answers nothing
+and exits 0 — a silent dead process that looks like an agent bug.  A
+lane that sealed a credential and cannot place it is the same dead
+spawn, so it raises a `user-error` naming the directory and the reason
+but NEVER the value.  The message is the leak surface this tests."
+  (let ((process-environment '("HOME=/proc/no-such-home"
+                               "DEVIN_CREDENTIALS_TOML=sekret-value-42")))
+    (should-error (agent-org-devin--restore-credentials)
+                  :type 'user-error)
+    (let ((msg (condition-case err
+                   (agent-org-devin--restore-credentials)
+                 (error (error-message-string err)))))
+      (should (stringp msg))
+      (should (string-match-p "Devin credentials" msg))
+      (should-not (string-match-p "sekret-value-42" msg)))))
+
+(ert-deftest test-agent-org-devin-start-places-credentials-before-spawn ()
+  "The :environment function IS the choke point, so test it there.
+WO-17's rule is \"before ANY devin spawn\": `agent-org--open-session'
+funcalls the provider's `:environment' while building the acp client and
+starts no process until it returns, so every path — interactive start,
+resume, the batch/CI lane — funnels through this one call.  Driving the
+real start command under the mock therefore proves the ordering without
+a live agent."
+  (ert-with-temp-directory home
+    (ao--capture-wire
+      (let ((process-environment
+             (list (concat "HOME=" home)
+                   "DEVIN_CREDENTIALS_TOML=sekret-value-42"))
+            (agent-org-transcribe nil))
+        (let ((buf (agent-org-devin-start-agent)))
+          (unwind-protect
+              (progn
+                (should (eq 'devin
+                            (plist-get (agent-org--session-for-buffer buf) :name)))
+                (should (file-exists-p
+                         (expand-file-name ".local/share/devin/credentials.toml"
+                                           home))))
+            (kill-buffer buf)))))))
+
 (ert-deftest test-agent-org-copilot-cursor-codebuddy-start-open-themselves ()
   "Each new per-provider command is the same thin call with its id baked in.
 The drift test already proves one `agent-org-<id>-start-agent' exists for
@@ -244,6 +456,321 @@ there is no live process, so the kill hook stays silent."
         (should (eq (car pair)
                     (plist-get (agent-org--session-for-buffer buf) :name)))
         (kill-buffer buf)))))
+
+;;;; Harness-body parity (WO-16: omp, pi, dsh)
+
+(ert-deftest test-agent-org-omp-provider-present ()
+  "OMP (oh-my-pi) is its own ACP agent: `omp acp', nothing pinned.
+Command shape is the one omp.sh/docs/acp recommends for client config
+(\"`omp --mode acp' is equivalent, but `omp acp' is the recommended
+spelling\"), transport stdio.  It fronts many providers but resolves its
+own default from ~/.omp/agent/config.yml, so a pin would fight the
+agent's config; `PI_*' credentials are environment fallbacks to omp's
+stored login, which is why the env function exports nothing unless asked.
+Confirmed against the LIVE server in this image (2026-10-28, an
+`initialize' over stdin): agentInfo omp 18.13.3, loadSession t and
+sessionCapabilities (list, fork, resume, close)."
+  (let ((omp (agent-org--provider-spec 'omp)))
+    (should (equal (plist-get omp :name) "OMP"))
+    (should (equal (plist-get omp :command) '("omp" "acp")))
+    (should-not (plist-get omp :model))
+    (should (equal (plist-get omp :environment)
+                   #'agent-org-omp-environment))))
+
+(ert-deftest test-agent-org-pi-provider-present ()
+  "Pi has NO native ACP server: the `pi-acp' adapter is the command.
+github.com/svkozak/pi-acp speaks ACP JSON-RPC over stdio and spawns
+`pi --mode rpc' itself, so agent-org talks to the adapter binary and
+never to `pi' directly (install: npm install -g pi-acp).  Model choice
+belongs to pi's own config, and the adapter documents limits an ACP
+client must respect: no fs/* or terminal/* delegation, and MCP servers
+are accepted but not wired through to pi."
+  (let ((pi (agent-org--provider-spec 'pi)))
+    (should (equal (plist-get pi :name) "Pi"))
+    (should (equal (plist-get pi :command) '("pi-acp")))
+    (should-not (plist-get pi :model))
+    (should (equal (plist-get pi :environment)
+                   #'agent-org-pi-environment))))
+
+(ert-deftest test-agent-org-dsh-provider-present ()
+  "DSH (DeepSeek Harness) serves ACP as a PROFILE, not a flag or bin.
+apps/cli/README (deepseek-ai/deepseek-harness) lists
+\"`dsh --profile acp' — Serve automation clients over ACP stdio until
+disconnect\", and states \"SDK and ACP are profiles, not separate public
+bins\" — so `dsh acp' would be an invented shape.  It advertises the
+`model' config option (session/set_config_option), so a pin is possible
+but the harness default route is the honest start.
+Confirmed against the LIVE server in this image (2026-10-28, an
+`initialize' over stdin): agentInfo \"deepseek-harness-acp\",
+sessionCapabilities (close, list, resume) and NO loadSession key at all —
+which is exactly what `agent-org--supports-load-p' reads via
+`map-nested-elt', so the absent key and a nil value take the same branch."
+  (let ((dsh (agent-org--provider-spec 'dsh)))
+    (should (equal (plist-get dsh :name) "DSH"))
+    (should (equal (plist-get dsh :command) '("dsh" "--profile" "acp")))
+    (should-not (plist-get dsh :model))
+    (should (equal (plist-get dsh :environment)
+                   #'agent-org-dsh-environment))))
+
+(ert-deftest test-agent-org-every-harness-body-is-a-provider ()
+  "The agent-team-ci harness image is the roster this package must cover.
+ci/docker/harness/Dockerfile installs each body and FATAL-checks it with
+`--version`; a body with no provider entry is an agent the team cannot
+open from Emacs.  The roster below is transcribed from that Dockerfile as
+PINNED (kit 260f1d2 added the gemini-cli and kilo bodies; devin and cline came
+earlier; pi-acp is the adapter the Pi entry spawns, so it maps to the same
+provider) rather than read from ci/ at run time, because the submodule is
+optional in a checkout and the landing gate must not turn red over a missing
+`ci/' directory.  The count is the transcription's own guard: it fails when the
+list was carried along instead of re-read.  slave-agent is excluded: it is this
+package's own agent, never baked."
+  (let ((harness-body-to-provider
+         '(("opencode" . opencode) ("goose" . goose) ("qoder" . qoder)
+           ("codebuddy" . codebuddy) ("pi" . pi) ("pi-acp" . pi) ("dsh" . dsh)
+           ("mcode" . minimax) ("agent" . cursor) ("copilot" . copilot)
+           ("omp" . omp) ("devin" . devin) ("cline" . cline)
+           ("gemini" . gemini) ("kilo" . kilo)))
+        (registered (mapcar (lambda (p) (plist-get p :id))
+                            agent-org-providers)))
+    (dolist (pair harness-body-to-provider)
+      (should (plist-get (agent-org--provider-spec (cdr pair)) :id)))
+    ;; ONE direction of parity only: an entry the harness does not bake is
+    ;; fine (slave-agent is our own agent, Cline is a real ACP CLI that just
+    ;; is not in the image), so never assert the total count — a future body
+    ;; would break the suite for no reason.  What must never happen is a
+    ;; baked body with no entry, and `set-difference' names it in the failure.
+    (should (= 15 (length harness-body-to-provider)))
+    (should (null (seq-difference (mapcar #'cdr harness-body-to-provider)
+                                  registered)))))
+
+(ert-deftest test-agent-org-harness-bodies-pass-only-what-they-need ()
+  "Three credential stories, all pass-through-or-nothing (Secret Law).
+Pi resolves its own provider keys and is configured outside Emacs, so
+its function returns nil EVEN with keys in the environment: forwarding
+them would make Emacs a second source of truth.  DSH keeps
+$DSH_HOME/.credentials.yaml, so only DSH_HOME (the state dir this
+session binds) and the documented DEEPSEEK_API_KEY fallback
+(llm-deepseek-api-key: \"apiKeyEnv defaults to DEEPSEEK_API_KEY\") cross.
+OMP resolves PI_* env names against its stored login; only the profile
+selectors OMP_PROFILE / PI_CONFIG_DIR are forwarded, because an Emacs
+chat legitimately chooses WHICH omp profile owns the session."
+  ;; a blank is ABSENT, not a value: forwarding "VAR=" would override the
+  ;; agent's own credential resolution with nothing
+  (let ((process-environment '("DEEPSEEK_API_KEY=" "DSH_HOME="
+                                "OMP_PROFILE=" "PI_CONFIG_DIR=")))
+    (should-not (agent-org-pi-environment))
+    (should-not (agent-org-dsh-environment))
+    (should-not (agent-org-omp-environment)))
+  (let ((process-environment '("PI_ANTHROPIC_API_KEY=whatever"
+                                "MINIMAX_API_KEY=whatever"
+                                "PI_SLOW_MODEL=anthropic/x")))
+    (should-not (agent-org-pi-environment)))
+  (let ((process-environment '("DSH_HOME=/tmp/dsh-profile"
+                                "DEEPSEEK_API_KEY=sk-deep")))
+    (should (equal (agent-org-dsh-environment)
+                   '("DSH_HOME=/tmp/dsh-profile"
+                     "DEEPSEEK_API_KEY=sk-deep"))))
+  (let ((process-environment '("OMP_PROFILE=ci" "PI_CONFIG_DIR=/tmp/omp")))
+    (should (equal (agent-org-omp-environment)
+                   '("OMP_PROFILE=ci" "PI_CONFIG_DIR=/tmp/omp")))))
+
+(ert-deftest test-agent-org-omp-pi-dsh-start-open-themselves ()
+  "Each new entry point opens ITS OWN session, not a copy-pasted id.
+The drift test proves an `agent-org-<id>-start-agent' exists per
+registered id; this proves the id baked into the call is the right one."
+  (ao--capture-wire
+    (dolist (pair '((omp . agent-org-omp-start-agent)
+                    (pi . agent-org-pi-start-agent)
+                    (dsh . agent-org-dsh-start-agent)))
+      (let ((buf (funcall (cdr pair))))
+        (should (buffer-live-p buf))
+        (should (eq (car pair)
+                    (plist-get (agent-org--session-for-buffer buf) :name)))
+        (kill-buffer buf)))))
+
+(ert-deftest test-agent-org-gemini-provider-present ()
+  "Gemini CLI serves ACP with the `--acp' FLAG — verified in its own docs.
+geminicli.com/docs/cli/acp-mode (developer guide, page updated 2026-04-10)
+states it in two lines: \"To start Gemini CLI in ACP mode, use the `--acp'
+flag:  gemini --acp\", JSON-RPC 2.0 over stdio.  So `gemini acp' would be an
+invented shape, and the flag spelling is pinned here because a drift to a
+subcommand would spawn a chat that never answers.  Nothing is pinned as a
+MODEL: the guide routes model changes through `unstable_setSessionModel',
+not a `model' config option, and `agent-org--apply-pinned-model' sends
+`session/set_config_option' for an advertised id only.  The method list
+carries `loadSession' (initialize, authenticate, newSession, loadSession,
+prompt, cancel) so resume applies, and unlike the `pi-acp' adapter it
+implements the proxied file system — but it names NO `session/list', so the
+session pager may find nothing to page.  Every capability above is read from
+the docs: this image has no `gemini' binary to ask (see
+`test-agent-org-unbaked-body-fails-loud-not-silent')."
+  (let ((gemini (agent-org--provider-spec 'gemini)))
+    (should (equal (plist-get gemini :name) "Gemini"))
+    (should (equal (plist-get gemini :command) '("gemini" "--acp")))
+    (should-not (plist-get gemini :model))
+    (should (equal (plist-get gemini :environment)
+                   #'agent-org-gemini-environment))))
+
+(ert-deftest test-agent-org-gemini-start-opens-gemini ()
+  "The Gemini entry point opens the Gemini session, not a copy-pasted id."
+  (ao--capture-wire
+    (let ((buf (agent-org-gemini-start-agent)))
+      (should (buffer-live-p buf))
+      (should (eq 'gemini (plist-get (agent-org--session-for-buffer buf) :name)))
+      (kill-buffer buf))))
+
+(ert-deftest test-agent-org-gemini-environment-passes-one-key ()
+  "Gemini keeps its own login; at most ONE documented key crosses.
+The authentication guide lists GEMINI_API_KEY (AI Studio) and, for the
+Vertex API-key route, GOOGLE_API_KEY — and CAUTIONS that a set key disables
+ADC (\"you must unset them\").  So forwarding both would fight itself:
+preferred-first, one only, and a blank counts as absent."
+  (let ((process-environment '("GEMINI_API_KEY=" "GOOGLE_API_KEY=")))
+    (should-not (agent-org-gemini-environment)))
+  ;; an account login is the common case: nothing set, nothing exported
+  (let ((process-environment '("GOOGLE_CLOUD_PROJECT=some-project")))
+    (should-not (agent-org-gemini-environment)))
+  (let ((process-environment '("GEMINI_API_KEY=key-a" "GOOGLE_API_KEY=key-b")))
+    (should (equal (agent-org-gemini-environment) '("GEMINI_API_KEY=key-a"))))
+  (let ((process-environment '("GEMINI_API_KEY=" "GOOGLE_API_KEY=key-b")))
+    (should (equal (agent-org-gemini-environment) '("GOOGLE_API_KEY=key-b")))))
+
+(ert-deftest test-agent-org-kilo-provider-present ()
+  "Kilo Code serves ACP as the SUBCOMMAND `kilo acp' — verified in its own docs.
+kilo.ai/docs/code-with-ai/platforms/cli-reference lists `kilo acp' as \"start
+ACP (Agent Client Protocol) server\", and the implementation confirms the
+shape (packages/opencode/src/cli/cmd/acp.ts, read 2026-10-30): the handler
+wraps process.stdin and process.stdout in `ndJsonStream' for
+`AgentSideConnection', so the ACP transport IS the stdio JSON-RPC our client
+speaks.  Its other flags (`--port' default 0, `--hostname' 127.0.0.1,
+`--mdns', `--cors') belong to the PRIVATE HTTP server it starts for its own
+SDK client — an ACP editor never connects to that, so spawning `kilo acp'
+with no flags is right, and `--cwd' defaults to the launch directory, which
+is what `agent-org--open-session' already inherits.  NOTHING is pinned as a
+MODEL: one install fronts many providers (its docs: \"Switch between hundreds
+of LLMs\"), the OpenCode case, and the model arrives as a `model' config
+OPTION (packages/opencode/src/acp/config-option.ts, ids \"model\",
+\"effort\", \"mode\"), which is what C-c a m drives.  Its `initialize' answer
+(packages/opencode/src/acp/service.ts) carries `loadSession: true' plus
+sessionCapabilities close/fork/list/resume, so resume-replay AND the session
+pager both apply.  Client delegation is PARTIAL: `requestPermission' and
+`writeTextFile' yes, and NO `readTextFile' anywhere in its acp directory — a
+kilo read sees the disk, not the editor's unsaved buffer.  Every capability
+above is read from the vendor's docs and source: this container has no
+`kilo' binary to ask (see
+`test-agent-org-kilo-unbaked-body-fails-loud-not-silent')."
+  (let ((kilo (agent-org--provider-spec 'kilo)))
+    (should (equal (plist-get kilo :name) "Kilo"))
+    (should (equal (plist-get kilo :command) '("kilo" "acp")))
+    (should-not (plist-get kilo :model))
+    (should (equal (plist-get kilo :environment)
+                   #'agent-org-kilo-environment))))
+
+(ert-deftest test-agent-org-kilo-start-opens-kilo ()
+  "The Kilo entry point opens the Kilo session, not a copy-pasted id."
+  (ao--capture-wire
+    (let ((buf (agent-org-kilo-start-agent)))
+      (should (buffer-live-p buf))
+      (should (eq 'kilo (plist-get (agent-org--session-for-buffer buf) :name)))
+      (kill-buffer buf))))
+
+(ert-deftest test-agent-org-kilo-environment-passes-only-overrides ()
+  "Kilo keeps its own login; only the documented override set crosses.
+The CLI's \"Environment Variable Overrides\" section names KILO_PROVIDER,
+KILOCODE_<FIELD_NAME> for its gateway provider and KILO_<FIELD_NAME> (its
+example: KILO_API_KEY) for every other provider, and calls KILO_ORG_ID the
+non-interactive/CI selector; KILO_CONFIG names the trusted config file in
+which `{env:VAR}' references resolve at all.  A blank counts as ABSENT, so a
+lane that sealed nothing can never blank the CLI's own store; KILO_CLIENT is
+set by `kilo acp' itself and is not ours to forward; and another agent's key
+never rides into a kilo chat."
+  (let ((process-environment '("KILO_PROVIDER=" "KILO_CONFIG=" "KILO_ORG_ID="
+                                "KILO_API_KEY=" "KILOCODE_API_KEY=")))
+    (should-not (agent-org-kilo-environment)))
+  (let ((process-environment '("OPENAI_API_KEY=sk-other"
+                                "ANTHROPIC_API_KEY=sk-other"
+                                "KILO_CLIENT=acp")))
+    (should-not (agent-org-kilo-environment)))
+  (let ((process-environment '("KILO_PROVIDER=anthropic"
+                                "KILO_CONFIG=/tmp/kilo.jsonc"
+                                "KILO_ORG_ID=org-1"
+                                "KILO_API_KEY=key-a"
+                                "KILOCODE_API_KEY=key-g")))
+    (should (equal (agent-org-kilo-environment)
+                   '("KILO_PROVIDER=anthropic"
+                     "KILO_CONFIG=/tmp/kilo.jsonc"
+                     "KILO_ORG_ID=org-1"
+                     "KILO_API_KEY=key-a"
+                     "KILOCODE_API_KEY=key-g")))))
+
+(ert-deftest test-agent-org-kilo-unbaked-body-fails-loud-not-silent ()
+  "A wired provider whose binary the running image lacks must raise.
+MEASURED 2026-10-30 in THIS harness container: `kilo' is ABSENT from PATH
+even though the pinned ci/ kit bakes it (260f1d2) — the image this turn ran
+in predates that kit.  So the Kilo entry is docs-and-source verified and
+never smoke-tested, and `agent-org--open-session' must hit its
+`executable-find' gate and answer a `user-error' naming the command, not
+open a chat that waits on a process that does not exist.  Skipped once the
+body is present, so the suite keeps its meaning either way."
+  (skip-unless (not (executable-find "kilo")))
+  (should-error (agent-org--open-session (agent-org--provider-spec 'kilo))
+                :type 'user-error))
+
+(ert-deftest test-agent-org-unbaked-body-fails-loud-not-silent ()
+  "A wired provider whose binary the image does not bake must raise.
+MEASURED 2026-10-29 in this harness container: `gemini' is ABSENT from PATH
+(cline too), so `agent-org--open-session' hits its `executable-find' gate
+and answers a `user-error' naming the command — the chat never opens and
+nothing waits on a process that does not exist.  This is the honest state of
+WO-16 for Gemini: the flag is verified in the vendor docs, the entry is
+wired, the body still has to be baked (`npm install -g
+@google/gemini-cli') before a live smoke test.  Skipped once baked, so the
+suite keeps its meaning either way."
+  (skip-unless (not (executable-find "gemini")))
+  (should-error (agent-org--open-session (agent-org--provider-spec 'gemini))
+                :type 'user-error))
+
+(ert-deftest test-agent-org-unloadable-provider-starts-fresh-not-broken ()
+  "A body that answers no session/load must not block starting a chat.
+packages/acp/acp/README: DSH omits `session/load' from its automation
+surface (list, resume and close only), and the pi-acp adapter keeps its
+own mapping file rather than the harness history.  So `agent-org-start'
+degrades to `session/new' at the capability gate (agent-org.el:1362) and
+`agent-org-resume-session' reports the missing support instead of
+hanging on a request that will never answer."
+  (should-not (agent-org--supports-load-p
+               `((agentCapabilities . ((loadSession . nil))))))
+  (should (agent-org--supports-load-p
+           `((agentCapabilities . ((loadSession . t))))))
+  ;; `loadSession' is a boolean, so truthiness is right THERE, but the
+  ;; session-capability map names each support with an EMPTY object, so
+  ;; `agent-org--lists-sessions-p' must test presence with `assq' — an
+  ;; advertised `list' would read false under a truthiness rule.
+  (should (agent-org--lists-sessions-p
+           '((agentCapabilities . ((sessionCapabilities . ((list . ()))))))))
+  (should-not (agent-org--lists-sessions-p
+               '((agentCapabilities . ((sessionCapabilities . ())))))))
+
+(ert-deftest test-agent-org-resume-on-no-load-body-reports-by-name ()
+  "DSH is the first wired body that really walks the no-`session/load' path.
+Measured IN the harness image (dsh 0.2.1-rc.2, `@deepseek-ai/dsh-acp'
+README): the automation surface answers `session/list', `session/resume'
+and `session/close', and `session/load', modes, commands, plans,
+terminals and client filesystem operations are `omitted or rejected'.
+Before WO-16 that branch of `agent-org-resume-session' was theory, so pin
+its user-facing half (agent-org.el:1600): the header line names the
+provider, and NO list/load request goes out to an agent that cannot
+answer it — a hanging request is how a resume used to eat the buffer."
+  (ao--capture-wire
+    (let ((buf (agent-org-resume-session 'dsh "s-1")))
+      (ao--drive "initialize" '((agentCapabilities . ((loadSession . nil)))))
+      (let ((status (buffer-local-value 'agent-org-buffer--status buf)))
+        (should (eq 'error (plist-get status :state)))
+        (should (equal "DSH does not support session/load"
+                       (plist-get status :message))))
+      (should-not (ao--sent-get "session/list"))
+      (should-not (ao--sent-get "session/load"))
+      (kill-buffer buf))))
 
 ;;;; Buffer creation
 
@@ -1465,7 +1992,7 @@ what it must not do twice."
 
 ;;;; Prompt protection helpers
 
-(ert-deftest test-agent-org-buffer-insert-prompt-idempotent ()
+(ert-deftest test-agent-org-buffer-insert-prompt-twice ()
   "insert-prompt adds one box; repeats -- streaming included -- are no-ops.
 The box is persistent (agent-shell's model): streaming cannot stack a
 second one, because the open box IS the type-ahead while the turn runs."
@@ -1670,7 +2197,7 @@ line, `read-only' and all."
          (session (list :name 'test :client nil :buffer buf :session-id "s"))
          (made nil)
          (sent 0))
-    (cl-letf (((symbol-function 'agent-org--prompt-permission)
+    (cl-letf (((symbol-function 'agent-org--ask-permission)
                (lambda (_opts) (signal 'quit nil)))
               ((symbol-function 'acp-make-session-request-permission-response)
                (lambda (&rest kw) (push kw made) kw))
@@ -3412,7 +3939,12 @@ binds it.  Only a function is a stolen command."
           (should-not in-org)
           ;; and a non-guard key is one of OURS, so it must hang under the
           ;; one free prefix -- the scheme, not just the absence of clashes
-          (unless (eq cmd #'quit-window)
+          ;; (the quit verbs are the second exception: the monitor's
+          ;; `quit-window' has always sat outside the prefix, and the chat
+          ;; kit's section 7 `q' joins it by the same rule -- same verb,
+          ;; same key, every package of the kit; measured above: Org binds
+          ;; no plain `q', so nothing Org's is shadowed by it)
+          (unless (memq cmd (list #'quit-window #'agent-org-buffer-quit))
             (should (equal prefix (seq-take path 2)))))))
     ;; the premise of the whole scheme, asserted rather than trusted
     (should-not (commandp (lookup-key org-mode-map (kbd "C-c a")))))
@@ -4521,7 +5053,7 @@ would hijack every visit (see the test after this one)."
   (let* ((dir (locate-user-emacs-file "agent-org-test-transcripts/"))
          ;; a transcript is judged by its directory, so binding the option to
          ;; this one makes everything inside it a mirror
-         (agent-org-transcript-directory (file-name-as-directory dir))
+         (agent-org-transcript-dir (file-name-as-directory dir))
          (file (concat dir "sid-kw.org"))
          (agent-org-transcribe nil)
          buffer)
@@ -6500,7 +7032,7 @@ before the id, because that is what a completion UI lines up."
                               (string-width (substring l 0 (string-match-p "\\[" l))))
                             labels)))))
 
-(ert-deftest test-agent-org-prompt-collection-pins-our-order ()
+(ert-deftest test-agent-org-collection-pins-our-order ()
   "The candidate order IS information (newest first, `New session' on
 top), and a completion UI is free to re-sort a plain list collection.
 Handing over a function with `display-sort-function' set to `identity' is
@@ -7142,7 +7674,7 @@ The feature has exactly two knobs and every writer test wants both:
 `user-emacs-directory' where the user's own transcripts live."
   (declare (indent 1))
   `(let ((agent-org-transcribe t)
-         (agent-org-transcript-directory ,dir))
+         (agent-org-transcript-dir ,dir))
      ,@body))
 
 (defun ao--transcript-files (dir)
@@ -7242,7 +7774,7 @@ agent split its reply, the document is the reply."
                                    "^:tool:$" "^  - RUNNING grep -rn foo$")))
               (kill-buffer buf))))))))
 
-(ert-deftest test-agent-org-transcript-rewrites-a-tool-line-instead-of-logging-it ()
+(ert-deftest test-agent-org-transcript-tool-line-gets-rewritten ()
   "A tool that finished appears as EXECUTED once — no RUNNING line above it.
 This is the test that says \"mirror, not append log\": a per-chunk append can
 only add, so an in-place state change would leave the superseded line in the
@@ -7409,7 +7941,7 @@ direction: someone whose transcripts are their own org files under version
 control must be able to turn the writer off without patching it out."
   (ert-with-temp-directory temp-dir
     (let ((agent-org-transcribe nil)
-          (agent-org-transcript-directory temp-dir))
+          (agent-org-transcript-dir temp-dir))
       (ao--capture-wire
         (let* ((buf (ao--chat-on-model "qmodel-large" "QModel Large" "sid-off"))
                (sent nil))
@@ -7573,7 +8105,7 @@ skips, never this.  A silent success would read as \"the transcript updated\"
 when no transcript exists to update."
   (ert-with-temp-directory temp-dir
     (let ((agent-org-transcribe nil)
-          (agent-org-transcript-directory temp-dir))
+          (agent-org-transcript-dir temp-dir))
       (let* ((pair (ao--make-test-session "off-sync"))
              (buf (car pair)))
         (agent-org-buffer-set-status buf :session-id "sid-nooff" :state 'ready)
@@ -7582,7 +8114,7 @@ when no transcript exists to update."
         (should (null (ao--transcript-files temp-dir)))
         (kill-buffer buf)))))
 
-(ert-deftest test-agent-org-transcript-sanitizes-an-id-that-looks-like-a-path ()
+(ert-deftest test-agent-org-transcript-id-sterilized ()
   "A session id is agent text, and it never gets to choose where a file lands.
 Qoder issues UUIDs and Goose issues timestamps, but the id arrives over the
 wire and becomes a file name, so every separator becomes a dash:
@@ -7602,7 +8134,7 @@ server the user pointed Emacs at."
                                                         (directory-file-name temp-dir)))))
           (kill-buffer buf))))))
 
-(ert-deftest test-agent-org-transcript-directory-default-is-a-project-dot-directory ()
+(ert-deftest test-agent-org-transcript-dir-default-is-a-project-dot-directory ()
   "The default is the RELATIVE name `.agent-org', not a path under ~/.emacs.d.
 User order: \"Transcripts should live under a project's .agent-org/.\"  A
 chat's own directory is the one place its transcript is found without a
@@ -7611,8 +8143,8 @@ default is what makes it so, because `expand-file-name' resolves it against
 the buffer's `default-directory', which is the session cwd.  An absolute
 value is still honoured (see the test below), so one global pool is a
 setting away."
-  (should (equal agent-org-transcript-directory ".agent-org"))
-  (should-not (file-name-absolute-p agent-org-transcript-directory)))
+  (should (equal agent-org-transcript-dir ".agent-org"))
+  (should-not (file-name-absolute-p agent-org-transcript-dir)))
 
 (ert-deftest test-agent-org-transcript-lands-in-the-chats-own-project ()
   "A chat of ~/proj writes ~/proj/.agent-org/<sid>.org.
@@ -7622,7 +8154,7 @@ under the project, after the handshake that names the session.  A project
 keeps its own transcript the way it keeps its own README."
   (ert-with-temp-directory project
     (let ((agent-org-transcribe t)
-          (agent-org-transcript-directory ".agent-org")
+          (agent-org-transcript-dir ".agent-org")
           (default-directory (file-name-as-directory project)))
       (ao--capture-wire
         (let ((buf (ao--chat-on-model "qmodel-large" "QModel Large"
@@ -7640,7 +8172,7 @@ are Ready with the same model, so only the cwd distinguishes them."
   (ert-with-temp-directory proj-a
     (ert-with-temp-directory proj-b
       (let ((agent-org-transcribe t)
-            (agent-org-transcript-directory ".agent-org"))
+            (agent-org-transcript-dir ".agent-org"))
         (ao--capture-wire
           (let* ((default-directory (file-name-as-directory proj-a))
                  (buf-a (ao--chat-on-model "qmodel-large" "QModel Large" "sid-a"))
@@ -7662,7 +8194,7 @@ relative setting work."
   (ert-with-temp-directory project
     (ert-with-temp-directory pool
       (let ((agent-org-transcribe t)
-            (agent-org-transcript-directory (file-name-as-directory pool))
+            (agent-org-transcript-dir (file-name-as-directory pool))
             (default-directory (file-name-as-directory project)))
         (ao--capture-wire
           (let ((buf (ao--chat-on-model "qmodel-large" "QModel Large" "sid-abs")))
@@ -7726,6 +8258,409 @@ releases the agent."
             (should (string-match-p "partial answer"
                                     (ao--transcript-text temp-dir "sid-kill")))
             (should-not (agent-org--session-for-buffer buf))))))))
+
+;;;; Transcript to messages: the cross-agent parser (tracker #183)
+
+;; The port of a conversation into ANOTHER agent's session file starts here:
+;; the transcript must be confirmed synced, then read as plain messages.  Both
+;; halves are pinned below against the real renderer, so no test hand-writes a
+;; transcript shape the package does not actually produce.
+
+(defun ao--transcript-path (dir session-id)
+  "Where SESSION-ID's transcript lives in DIR.  Plumbing for the parser tests."
+  (expand-file-name (agent-org-buffer--transcript-name session-id) dir))
+
+(defmacro ao--transcript-in-headings (dir &rest body)
+  "Run BODY transcribing into DIR in the activity style the USER ships with.
+The suite pins `agent-org-activity-style' to `drawers' globally (see this
+file's header) because most render fixtures were written against it, while
+`headings' is the shipped default — and the only shape a transcript can be
+parsed back out of, because it is the only one that gives an answer a `**
+WROTE' part of its own.  A parser test that ran in `drawers' would be testing
+the fallback documented in `agent-org-buffer--transcript-messages-parse'."
+  (declare (indent 1))
+  `(let ((agent-org-activity-style 'headings))
+     (ao--transcript-in ,dir ,@body)))
+
+(ert-deftest test-agent-org-transcript-synced-p-reads-the-file-not-the-cache ()
+  "\"Is the transcript current?\" is a question about the FILE.
+`agent-org-buffer--transcript-cache' is our memory of what we wrote, and it
+stays truthful while a person edits the file behind our back — which is
+exactly the state a cross-agent conversion must not silently build on.  So:
+a forced mirror is synced, a hand-edited file is not, a missing file is not,
+and a turn that is still streaming is not."
+  (ert-with-temp-directory temp-dir
+    (ao--transcript-in-headings temp-dir
+      (ao--capture-wire
+        (let* ((sid "sid-sync")
+               (buf (ao--chat-on-model "qmodel-large" "QModel Large" sid))
+               (session (agent-org--session-for-buffer buf))
+               (file (ao--transcript-path temp-dir sid)))
+          ;; the mirror and the sync test must agree on ONE definition
+          (with-current-buffer buf (agent-org-buffer-transcribe buf t))
+          (should (agent-org-buffer-transcript-synced-p buf))
+          ;; a person rewrote the file: our cache still says the old text
+          (with-temp-file file (insert "someone else's transcript\n"))
+          (should-not (agent-org-buffer-transcript-synced-p buf))
+          ;; the forced re-mirror is what the convert command calls
+          (with-current-buffer buf (agent-org-buffer-transcribe buf t))
+          (should (agent-org-buffer-transcript-synced-p buf))
+          ;; a turn mid-flight is on the page and not yet in the file
+          (agent-org-buffer-append-chunk buf "still arriving" session)
+          (should-not (agent-org-buffer-transcript-synced-p buf))
+          (with-current-buffer buf (agent-org-buffer-transcribe buf t))
+          (should (agent-org-buffer-transcript-synced-p buf))
+          ;; and no file at all is \"not synced\", never an error
+          (delete-file file)
+          (should-not (agent-org-buffer-transcript-synced-p buf))
+          (kill-buffer buf))))))
+
+(ert-deftest test-agent-org-transcript-messages-are-prompts-then-answers ()
+  "The parser answers the conversation, oldest first, one pair per exchange.
+This is the contract the two session writers build on: alternating :role
+\"user\"/:role \"assistant\" plists with :text, and nothing else — no tool
+noise, no drawer furniture, no invented reply for a turn that said nothing."
+  (ert-with-temp-directory temp-dir
+    (ao--transcript-in-headings temp-dir
+      (ao--capture-wire
+        (let* ((sid "sid-order")
+               (buf (ao--chat-on-model "qmodel-large" "QModel Large" sid))
+               (sent nil))
+          (cl-letf (((symbol-function 'acp-send-request)
+                     (lambda (&rest kw) (push kw sent)))
+                    ((symbol-function 'acp-make-session-prompt-request)
+                     (lambda (&rest a) (plist-get a :prompt))))
+            (dolist (prompt '("first" "second" "third"))
+              (with-current-buffer buf
+                (ao--type prompt)
+                (agent-org-send)
+                (agent-org-buffer-append-chunk
+                 buf (format "answer to %s" prompt)
+                 (agent-org--session-for-buffer buf))
+                (funcall (plist-get (car sent) :on-success) nil)))
+            (should
+             (equal '((:role "user" :text "first")
+                      (:role "assistant" :text "answer to first")
+                      (:role "user" :text "second")
+                      (:role "assistant" :text "answer to second")
+                      (:role "user" :text "third")
+                      (:role "assistant" :text "answer to third"))
+                    (agent-org-buffer-transcript-messages
+                     (ao--transcript-path temp-dir sid))))
+            (kill-buffer buf)))))))
+
+(ert-deftest test-agent-org-transcript-messages-leave-out-thoughts-tools-and-furniture ()
+  "Only what the agent SAID is a message.  A thinking run, a tool call and its
+output are the agent's working, not its answer, and the transcript's own
+furniture — property and logbook drawers, the metadata block, the queue
+block — is not conversation at all.  A queued prompt most of all: it was
+never sent, so it belongs to no message until it is."
+  (ert-with-temp-directory temp-dir
+    (ao--transcript-in-headings temp-dir
+      (ao--capture-wire
+        (let* ((sid "sid-clean")
+               (buf (ao--chat-on-model "qmodel-large" "QModel Large" sid))
+               (session (agent-org--session-for-buffer buf))
+               (sent nil))
+          (cl-letf (((symbol-function 'acp-send-request)
+                     (lambda (&rest kw) (push kw sent)))
+                    ((symbol-function 'acp-make-session-prompt-request)
+                     (lambda (&rest a) (plist-get a :prompt))))
+            (with-current-buffer buf
+              (ao--type "explain the plan")
+              (agent-org-send))
+            (agent-org--on-notification
+             session (ao--update-notif
+                      '((sessionUpdate . "agent_thought_chunk")
+                        (content . ((type . "text") (text . "private reasoning"))))))
+            (agent-org--on-notification
+             session (ao--update-notif
+                      '((sessionUpdate . "agent_message_chunk")
+                        (content . ((type . "text") (text . "the plan is short"))))))
+            (agent-org--on-notification
+             session (ao--update-notif
+                      `((sessionUpdate . "tool_call_update")
+                        (toolCallId . "t1") (title . "ls -R") (status . "completed")
+                        ,@(ao--tool-text-block "secrets.org"))))
+            (funcall (plist-get (car sent) :on-success) nil)
+            (agent-org--queue-enqueue session buf "a prompt still waiting")
+            (let ((messages (agent-org-buffer-transcript-messages
+                             (ao--transcript-path temp-dir sid))))
+              (should (equal '((:role "user" :text "explain the plan")
+                               (:role "assistant" :text "the plan is short"))
+                             messages))
+              ;; and the excluded text is really in the file it skipped
+              (let ((text (ao--transcript-text temp-dir sid)))
+                (dolist (needle '("private reasoning" "ls -R" "secrets.org"
+                                  "a prompt still waiting" ":LOGBOOK:" "RESPONSE:"))
+                  (should (string-match-p (regexp-quote needle) text))))
+              (kill-buffer buf))))))))
+
+(ert-deftest test-agent-org-transcript-messages-restore-a-multi-line-prompt ()
+  "A question that spanned lines comes back spanning lines.
+The first line became the heading and the rest sit under it, so the parser
+must put them back in order — and a blank line the USER typed (a paragraph
+break) must survive the one blank line the renderer always leaves above the
+continuation."
+  (ert-with-temp-directory temp-dir
+    (ao--transcript-in-headings temp-dir
+      (ao--capture-wire
+        (let* ((sid "sid-lines")
+               (buf (ao--chat-on-model "qmodel-large" "QModel Large" sid))
+               (sent nil))
+          (cl-letf (((symbol-function 'acp-send-request)
+                     (lambda (&rest kw) (push kw sent)))
+                    ((symbol-function 'acp-make-session-prompt-request)
+                     (lambda (&rest a) (plist-get a :prompt))))
+            (with-current-buffer buf
+              (ao--type "the summary\nfirst paragraph\n\nsecond paragraph")
+              (agent-org-send)
+              (agent-org-buffer-append-chunk
+               buf "one\ntwo" (agent-org--session-for-buffer buf))
+              (funcall (plist-get (car sent) :on-success) nil))
+            (should
+             (equal '((:role "user"
+                      :text "the summary\nfirst paragraph\n\nsecond paragraph")
+                      (:role "assistant" :text "one\ntwo"))
+                    (agent-org-buffer-transcript-messages
+                     (ao--transcript-path temp-dir sid))))
+            (kill-buffer buf)))))))
+
+(ert-deftest test-agent-org-transcript-messages-invent-nothing-from-the-prompt-box ()
+  "The type-ahead box is an input control and never a message.
+Its heading is `* PROMPT' with no text of its own, and a draft under it is
+the user's work in progress — not sent, not answered.  A conversion that
+invented a message from it would resend a half-typed thought to the next
+agent as if it had already been asked."
+  (ert-with-temp-directory temp-dir
+    (ao--transcript-in-headings temp-dir
+      (ao--capture-wire
+        (let* ((sid "sid-box")
+               (buf (ao--chat-on-model "qmodel-large" "QModel Large" sid))
+               (sent nil))
+          (cl-letf (((symbol-function 'acp-send-request)
+                     (lambda (&rest kw) (push kw sent)))
+                    ((symbol-function 'acp-make-session-prompt-request)
+                     (lambda (&rest a) (plist-get a :prompt))))
+            (with-current-buffer buf
+              (ao--type "asked and answered")
+              (agent-org-send)
+              (agent-org-buffer-append-chunk
+               buf "the reply" (agent-org--session-for-buffer buf))
+              (funcall (plist-get (car sent) :on-success) nil)
+              (ao--type "half a thought, still typing"))
+            (with-current-buffer buf (agent-org-buffer-transcribe buf t))
+            (should (equal '((:role "user" :text "asked and answered")
+                             (:role "assistant" :text "the reply"))
+                           (agent-org-buffer-transcript-messages
+                            (ao--transcript-path temp-dir sid))))
+            (kill-buffer buf)))))))
+
+(ert-deftest test-agent-org-transcript-headline-reads-only-our-keywords ()
+  "A keyword is stripped only when this package could have written it.
+`* RESPONDED do it' is an exchange; `* auth' and `* IMPORTANT note' are the
+user's own headings whose first word is part of the question, and a bare
+`* PROMPT' is the box with no text.  The lists are read positionally, never
+through `org-element', so a transcript parsed under built-in Org 9.7 and ELPA
+Org 9.8 answers the same (AGENTS.md: the version-skew trap)."
+  (should (equal '(1 "RESPONDED" "do it")
+                 (agent-org-buffer--transcript-headline "* RESPONDED do it")))
+  (should (equal '(1 nil "auth")
+                 (agent-org-buffer--transcript-headline "* auth")))
+  (should (equal '(1 nil "IMPORTANT note")
+                 (agent-org-buffer--transcript-headline "* IMPORTANT note")))
+  (should (equal '(2 "WROTE" "QModel Large")
+                 (agent-org-buffer--transcript-headline "** WROTE QModel Large")))
+  (should (equal '(1 "PROMPT" "")
+                 (agent-org-buffer--transcript-headline "* PROMPT")))
+  (should (equal '(1 "PROMPT" "do it later")
+                 (agent-org-buffer--transcript-headline "* PROMPT do it later")))
+  (should-not (agent-org-buffer--transcript-headline " first line of an answer"))
+  (should-not (agent-org-buffer--transcript-headline "not a headline"))
+  ;; classification: exchange, queue, or nothing
+  (should (eq 'exchange
+              (agent-org-buffer--transcript-entry-state "RESPONDED")))
+  (should (eq 'queue (agent-org-buffer--transcript-entry-state "NEXT")))
+  (should (eq 'queue (agent-org-buffer--transcript-entry-state "WAIT")))
+  (should-not (agent-org-buffer--transcript-entry-state "PROMPT"))
+  (should-not (agent-org-buffer--transcript-entry-state nil))
+  (should (eq 'answer (agent-org-buffer--transcript-part-kind "WRITING")))
+  (should (eq 'answer (agent-org-buffer--transcript-part-kind "WROTE")))
+  (should (eq 'skip (agent-org-buffer--transcript-part-kind "THOUGHT")))
+  (should (eq 'skip (agent-org-buffer--transcript-part-kind "EXECUTED"))))
+
+;;;; The cross-agent mapping index (tracker #184)
+
+;; One file per project remembering which session id belongs to which leg of a
+;; cross-agent session.  The pair (xagent, agent) is the identity of a leg, and
+;; the store's whole contract is that it answers ONE value for a pair: the
+;; convert and the hop back both find their file through it, so a second heading
+;; for one pair would make the answer depend on scan order.
+
+(defun ao--cross-buffer (dir)
+  "A live buffer standing in for a chat of project DIR.
+The store needs only one thing of a buffer: the `default-directory' that
+locates its project.  A chat fixture would add an acp session and a rendered
+transcript to test a file path, which is the mistake of testing the stub.
+`agent-org-transcript-dir' is NOT set here: it is a global option, so a plain
+`setq' in the buffer would write the GLOBAL value and leak past the test."
+  (let ((buf (generate-new-buffer " *agent-org-cross-test*")))
+    (with-current-buffer buf
+      (setq default-directory (file-name-as-directory dir)))
+    buf))
+
+(ert-deftest test-agent-org-cross-parse-round-trips-a-render ()
+  "What `agent-org-cross--render' writes is what `--parse-text' reads back.
+The two functions are the whole format, so this pair is the contract every
+later unit (the writers, the verbs) is built on: a leg keeps its group id, its
+agent, its session id, its file, where it came from and when it was synced.
+`:title:' is the heading text the render wrote, which is what lets a leg a
+person renamed survive a re-render."
+  (let ((legs (list (list :xagent "xag-1" :agent "qoder" :session "q-111"
+                          :file "/home/u/.qoder/projects/p/q-111.jsonl"
+                          :from nil :synced "[2026-10-28 Wed 17:00:00]"
+                          :title "qoder:q-111")
+                    (list :xagent "xag-1" :agent "codebuddy" :session "c-222"
+                          :file "/home/u/.codebuddy/projects/p/c-222.jsonl"
+                          :from "qoder" :synced "[2026-10-28 Wed 17:05:00]"
+                          :title "codebuddy:c-222"))))
+    (should (equal legs (agent-org-cross--parse-text
+                         (agent-org-cross--render legs))))))
+
+(ert-deftest test-agent-org-cross-parse-ignores-a-heading-that-is-not-a-leg ()
+  "The preamble, a `#+TITLE:' line and a note without a drawer are not legs.
+A heading carrying neither `:XAGENT:' nor `:AGENT:' cannot be looked up by the
+pair that identifies a leg, so recording it would put a row in the table that
+no query can ever answer."
+  (let ((text (concat "#+TITLE: agent-org cross-agent sessions\n\n"
+                      ";; written by agent-org\n\n"
+                      "* qoder:q-1\n"
+                      ":PROPERTIES:\n"
+                      ":XAGENT: xag-1\n"
+                      ":AGENT: qoder\n"
+                      ":SESSION: q-1\n"
+                      ":END:\n\n"
+                      "* a note about this project\n"
+                      ":PROPERTIES:\n"
+                      ":WHEN: [2026-10-28 Wed]\n"
+                      ":END:\n")))
+    (should (equal 1 (length (agent-org-cross--parse-text text))))
+    (should (equal '("qoder")
+                   (mapcar (lambda (leg) (plist-get leg :agent))
+                           (agent-org-cross--parse-text text))))))
+
+(ert-deftest test-agent-org-cross-record-writes-one-heading-per-leg ()
+  "The first record CREATES the project index; a second agent ADDS a leg.
+Both legs share the group id and differ in agent and session id, which is
+exactly the shape the Owner asked for: start in Qoder, continue in Codebuddy,
+and the project knows both ids belong to one conversation."
+  (ert-with-temp-directory project
+    (let ((buf (ao--cross-buffer project)))
+      (unwind-protect
+          (progn
+            (agent-org-cross-record buf (list :xagent "xag-1" :agent "qoder"
+                                              :session "q-111" :from nil
+                                              :synced "[2026-10-28 Wed 17:00:00]"))
+            (agent-org-cross-record buf (list :xagent "xag-1" :agent "codebuddy"
+                                              :session "c-222" :from "qoder"
+                                              :synced "[2026-10-28 Wed 17:05:00]"))
+            (should (file-readable-p (expand-file-name ".agent-org/cross-agent.org"
+                                                       project)))
+            (let ((legs (agent-org-cross--read buf)))
+              (should (equal '("qoder" "codebuddy")
+                             (mapcar (lambda (l) (plist-get l :agent)) legs)))
+              (should (equal "q-111"
+                             (plist-get (agent-org-cross-lookup buf "xag-1" "qoder")
+                                        :session)))
+              (should (equal "c-222"
+                             (plist-get (agent-org-cross-lookup buf "xag-1" "codebuddy")
+                                        :session)))
+              (should (equal 2 (length (agent-org-cross-legs buf "xag-1"))))))
+        (kill-buffer buf)))))
+
+(ert-deftest test-agent-org-cross-record-updates-a-leg-never-appends-it ()
+  "Re-recording an (xagent, agent) pair MOVES the session id; no second heading.
+The hop back to Qoder re-records Qoder's leg with a new id, and a table with
+two rows for one pair makes the answer depend on which row the scan reaches
+first — the one thing a mapping must never do.  A field the new record omits
+survives from the old: a re-hop that knows the session id but not the source
+must not erase where the leg came from."
+  (ert-with-temp-directory project
+    (let ((buf (ao--cross-buffer project)))
+      (unwind-protect
+          (progn
+            (agent-org-cross-record
+             buf (list :xagent "xag-1" :agent "qoder" :session "q-111"
+                       :file "/pool/q-111.jsonl" :from "codebuddy"
+                       :synced "[2026-10-28 Wed 17:00:00]"))
+            (agent-org-cross-record buf (list :xagent "xag-1" :agent "qoder"
+                                              :session "q-999"))
+            (let ((legs (agent-org-cross-legs buf "xag-1")))
+              (should (equal 1 (length legs)))
+              (let ((leg (car legs)))
+                (should (equal "q-999" (plist-get leg :session)))
+                ;; kept from the first record, never invented by the second
+                (should (equal "/pool/q-111.jsonl" (plist-get leg :file)))
+                (should (equal "codebuddy" (plist-get leg :from)))
+                ;; and the heading text follows the NEW id, not the old one
+                (let ((rendered (agent-org-cross--render (list leg))))
+                  (should (string-match-p "^\\* qoder:q-999$" rendered))
+                  (should-not (string-match-p "^\\* qoder:q-111$" rendered)))))
+            ;; a second GROUP for the same agent is a second leg, not an update
+            (agent-org-cross-record buf (list :xagent "xag-2" :agent "qoder"
+                                              :session "q-777"))
+            (should (equal 2 (length (agent-org-cross--read buf))))
+            (should (equal 1 (length (agent-org-cross-legs buf "xag-2")))))
+        (kill-buffer buf)))))
+
+(ert-deftest test-agent-org-cross-lookup-answers-nil-for-nothing-recorded ()
+  "No file, no group, no agent: nil, never an error and never a fabricated leg.
+A project that has never ported a session has no index at all, and the convert
+command asks this question BEFORE it writes anything — an error there would
+turn the ordinary first use into a failure."
+  (ert-with-temp-directory project
+    (let ((buf (ao--cross-buffer project)))
+      (unwind-protect
+          (progn
+            (should-not (agent-org-cross--read buf))
+            (should-not (agent-org-cross-lookup buf "xag-1" "qoder"))
+            (should-not (agent-org-cross-legs buf "xag-1"))
+            (agent-org-cross-record buf (list :xagent "xag-1" :agent "qoder"
+                                              :session "q-1"))
+            (should-not (agent-org-cross-lookup buf "xag-1" "codebuddy"))
+            (should-not (agent-org-cross-legs buf "xag-9"))
+            ;; and a leg needs its identity: no group id or no agent is a
+            ;; caller bug, reported as a user-error rather than a silent row
+            (should-error (agent-org-cross-record buf (list :agent "qoder"
+                                                            :session "q-2"))
+                          :type 'user-error)
+            (should-error (agent-org-cross-record buf (list :xagent "xag-1"
+                                                            :session "q-2"))
+                          :type 'user-error))
+        (kill-buffer buf)))))
+
+(ert-deftest test-agent-org-cross-index-is-not-a-transcript ()
+  "The index lives IN the transcript pool and is not a conversation.
+`agent-org-buffer--transcript-file-p' judges by DIRECTORY, so without the one
+name check the index would open read-only under \"transcript is a mirror\" and
+the transcripts report would list it as a chat with no turns."
+  (ert-with-temp-directory project
+    (let ((default-directory (file-name-as-directory project))
+          (agent-org-transcript-dir ".agent-org"))
+      (let ((index (with-temp-buffer
+                     (agent-org-buffer--cross-index-file))))
+        (should (agent-org-buffer--cross-index-p index))
+        (should-not (agent-org-buffer--transcript-file-p index))
+        (should (agent-org-buffer--transcript-file-p
+                 (expand-file-name "sid-1.org"
+                                   (expand-file-name ".agent-org/" project))))
+        (should-not (agent-org-buffer--cross-index-p
+                     (expand-file-name "sid-1.org"
+                                       (expand-file-name ".agent-org/" project))))
+        ;; the pool is resolved against the CALLING buffer, not the ambient dir
+        (should (equal index
+                       (with-current-buffer (ao--cross-buffer project)
+                         (agent-org-buffer--cross-index-file))))))))
 
 ;;;; Wire traffic
 
@@ -8056,7 +8991,7 @@ Most resumes have nothing waiting, and one invented from a stale file
 would spend tokens the user never asked for.  Absent block, absent
 `session/prompt'."
   (ert-with-temp-directory temp-dir
-    (let ((agent-org-transcript-directory temp-dir)
+    (let ((agent-org-transcript-dir temp-dir)
           (agent-org-transcribe nil))
       (with-temp-file
           (expand-file-name (agent-org-buffer--transcript-name "sid-none")
@@ -8080,7 +9015,7 @@ A session resumed with `agent-org-transcribe' off, or one that predates
 the feature, has nothing to read — and a resume that failed on a missing
 file would be a regression for every user who never queued a prompt."
   (ert-with-temp-directory temp-dir
-    (let ((agent-org-transcript-directory
+    (let ((agent-org-transcript-dir
            (expand-file-name "nope/" temp-dir))
           (agent-org-transcribe nil))
       (ao--capture-wire
@@ -8842,9 +9777,9 @@ session streaming, so the caller decides how the turn ends."
   (agent-org-send))
 
 (ert-deftest test-agent-org-exchange-heading-wears-the-prompt ()
-  "ONE heading per prompt-response pair, and its text IS the prompt.
+  "ONE heading per prompt/response pair, and its text IS the prompt.
 User order: \"From now on, there will be ONE heading for each
-prompt-response pair.  The heading will contain the prompt.\"  So the sent
+prompt/response pair.  The heading will contain the prompt.\"  So the sent
 question is no longer echoed under a `* PROMPT' heading: it becomes the
 heading itself, and the exchange has exactly one.  The type-ahead box keeps
 its `* PROMPT' heading because it is an input control, not a pair."
@@ -10944,12 +11879,12 @@ confidence."
 ;; drawer shape was chosen to avoid.
 
 (defmacro ao--report-in (dir &rest body)
-  "Run BODY with `agent-org-transcript-directory' bound to DIR.
+  "Run BODY with `agent-org-transcript-dir' bound to DIR.
 The report has one input, a directory; binding it is the whole setup, and
 DIR is absolute because a test that read the user's real `.agent-org/'
 would be a test that reports the user's chats."
   (declare (indent 1))
-  `(let ((agent-org-transcript-directory (file-name-as-directory ,dir)))
+  `(let ((agent-org-transcript-dir (file-name-as-directory ,dir)))
      ,@body))
 
 (defun ao--report-transcript (dir name title provider model turns)
@@ -11008,7 +11943,7 @@ compare two chats and the table to see the day."
 
 (ert-deftest test-agent-org-clock-report-reads-one-projects-directory-only ()
   "Scope is the project's transcript directory, never the user's agenda.
-`agent-org-transcript-directory' is RELATIVE by default and resolves against
+`agent-org-transcript-dir' is RELATIVE by default and resolves against
 `default-directory' exactly as the writer resolves it, so one project's
 report cannot drag in another project's chats -- and it must not do so
 through `org-agenda-files' either, which is a global list of a person's own
@@ -11026,11 +11961,11 @@ planted as a transcript in a directory the report is NOT pointed at."
                    (expand-file-name ".agent-org/sid-in.org" project))
       ;; `let*', not `let': a plain `let' evaluates every init form in the
       ;; OUTER environment, so `(agent-org-clock-report)' would run BEFORE
-      ;; `default-directory' and `agent-org-transcript-directory' were bound
+      ;; `default-directory' and `agent-org-transcript-dir' were bound
       ;; and read the real repo's `.agent-org' instead of this project's.
       (let* ((org-agenda-files (list (expand-file-name "sid-out.org" elsewhere)))
              (default-directory (file-name-as-directory project))
-             (agent-org-transcript-directory ".agent-org")
+             (agent-org-transcript-dir ".agent-org")
              (buffer (agent-org-clock-report)))
         (unwind-protect
             (with-current-buffer buffer
@@ -11823,3 +12758,156 @@ cdr so the request still sends what the agent advertised."
     (should (equal candidates
                    '(("MiniMax M3" . "minimax/MiniMax-M3")
                      ("glm-4.7-flash" . "zai/glm-4.7-flash"))))))
+(ert-deftest test-agent-org-sources-carry-no-secret-guard-shape ()
+  "No tracked file may contain a substring the CI secret guard would redact.
+The guard (.github/scripts/secret-guard.sh) applies its GENERIC alternation
+with `sed -E' UNANCHORED, so an ordinary identifier — anything spelled
+\"...pt-\" followed by eight alphanumerics — is a match, and branch mode
+rewrites the WHOLE of every file in the branch diff before amend-committing
+it, AFTER the seat ran the gate.  A redacted `defcustom' line is \"Junk in
+args\" and a redacted docstring is \"docstring wider than 80 characters\", so
+the landing gate goes red and finalize undoes the merge (measured 2026-10-28:
+85 lines over 11 files, four seats' work lost in transit).
+The pattern is READ from the script rather than restated here, so anchoring
+it upstream keeps this green — an anchored pattern matches no identifier."
+  (let ((script (expand-file-name ".github/scripts/secret-guard.sh"
+                                  ao--package-root))
+        (pattern nil)
+        (tracked nil)
+        (bad '()))
+    (skip-unless (and (file-exists-p script) (executable-find "grep")))
+    (setq pattern
+          (with-temp-buffer
+            (insert-file-contents script)
+            (when (search-forward "GENERIC='" nil t)
+              (string-remove-suffix "'"
+                                     (buffer-substring-no-properties
+                                      (point) (line-end-position))))))
+    (skip-unless (and pattern (> (length pattern) 0)))
+    (setq tracked
+          (with-temp-buffer
+            (let ((default-directory ao--package-root))
+              (call-process "git" nil t nil "ls-files" "-z"))
+            (split-string (buffer-string) "\0" t)))
+    (skip-unless tracked)
+    (dolist (f tracked)
+      (let ((path (expand-file-name f ao--package-root)))
+        (when (and (file-regular-p path)
+                   (= 0 (call-process "grep" nil nil nil
+                                      "-q" "-E" "-e" pattern "--" path)))
+          (push f bad))))
+    (when bad (message "secret-guard would redact: %S" (nreverse bad)))
+    (should (null bad))))
+
+;;;; Chat UI kit (standard v1.1 sections 6/7/8 — U2 half B)
+
+(ert-deftest test-agent-org-chat-kit-faces-inherit-section-6 ()
+  "The five kit faces exist and inherit exactly the section 6 roles.
+The agent-org half of the kit defines all five for parity with the
+agent-team.el half; a solo session applies current (font-lock, see the
+title test) and time (Org-native stamps) and documents the other three
+as defined-not-applied — same deviation law as the transcript archive."
+  (should (eq (face-attribute 'agent-org-chat-unread-face :inherit)
+              'org-warning))
+  (should (eq (face-attribute 'agent-org-chat-mention-face :inherit)
+              'bold))
+  (should (eq (face-attribute 'agent-org-chat-preview-face :inherit)
+              'shadow))
+  (should (eq (face-attribute 'agent-org-chat-time-face :inherit)
+              'org-date))
+  (should (eq (face-attribute 'agent-org-chat-current-face :inherit)
+              'highlight)))
+
+(ert-deftest test-agent-org-q-verb-bound-and-typing-safe ()
+  "The kit's `q' is on the mode map; at the prompt it TYPES, over the
+frozen transcript it buries (standard v1.1 section 7 quit, U2 half B).
+The keypress goes through the binding the map actually answers —
+`lookup-key' + `call-interactively' with a real `last-command-event' —
+NOT through `ao--type' (which calls `self-insert-command' directly and
+would never notice a minor-mode map stealing the letter) and NOT through
+`execute-kbd-macro' (a keyboard macro executes against the SELECTED
+window's buffer — batch Emacs has a frame showing *scratch*, measured
+here — so the event lands in *scratch* no matter which buffer the test
+holds current).  Both detours are exactly the ones that would miss what
+a user's q keypress does."
+  (let ((buf (agent-org-buffer-create "q-verb")))
+    (with-current-buffer buf
+      ;; bound, and to the kit command, not something quieter
+      (should (eq (lookup-key agent-org-mode-map "q")
+                  #'agent-org-buffer-quit))
+      (agent-org-buffer-insert-prompt buf)
+      ;; point sits on the typeable draft (insert-prompt leaves it there,
+      ;; the same position the send flow types from): a q keypress must
+      ;; SPELL q, and must not bury the buffer out from under the draft
+      (let ((last-command-event ?q))
+        (call-interactively #'agent-org-buffer-quit))
+      (should (string-match-p "\\* PROMPT\nq" (buffer-string)))
+      (should (agent-org-buffer--open-prompt-p))
+      ;; over the frozen transcript: the same keypress buries
+      (goto-char (point-min))
+      (let ((last-command-event ?q))
+        (call-interactively #'agent-org-buffer-quit))
+      (should (eq buf (car (last (buffer-list))))))
+    (kill-buffer buf)))
+
+(ert-deftest test-agent-org-title-line-wears-current-face ()
+  "The session's `#+TITLE:' line carries the kit's current face once the
+buffer's font-lock runs (standard v1.1 section 6, current role — U2 half
+B), and the install is idempotent: however many window changes re-run the
+ensure hook, the keyword list grows no further copy."
+  (let ((buf (agent-org-buffer-create "titled")))
+    (with-current-buffer buf
+      ;; the product's own fontify path (the display hook).  Batch refuses
+      ;; `font-lock-mode' itself for a buffer no window shows (the kit's
+      ;; own ensure docstring measured that), but the install, flush and
+      ;; ensure below still compile the kit keyword in — the face ON the
+      ;; line is the law; the mode toggle is not
+      (agent-org-buffer--ensure-font-lock)
+      (font-lock-ensure)
+      (let* ((pos (save-excursion
+                    (goto-char (point-min))
+                    (re-search-forward "^#\\+TITLE:" nil t)
+                    (match-beginning 0)))
+             ;; the property may be the bare kit face or a face LIST the
+             ;; append law built alongside Org's own meta-line face
+             ;; (`org-document-info-keyword') — both are the kit face on
+             ;; the line; a bare ORG face without ours is the miss
+             (faces (get-text-property pos 'face)))
+        (should pos)
+        (should (if (listp faces)
+                    (memq 'agent-org-chat-current-face faces)
+                  (eq faces 'agent-org-chat-current-face))))
+      ;; the guard: a re-run of the hook adds no further copy — counted by
+      ;; the keyword-list LENGTH, the shape the installer itself appends to
+      (let ((before (length font-lock-keywords)))
+        (agent-org-buffer--ensure-font-lock)
+        (should (= before (length font-lock-keywords)))))
+    (kill-buffer buf)))
+
+(ert-deftest test-agent-org-wire-text-lands-property-free ()
+  "Wire text lands WITHOUT backend properties (standard v1.1 section 8
+hygiene, U2 half B): a propertized stream chunk through the public
+thought path, and a propertized repaint through the part-body replace
+path, both arrive in the Org buffer with no `face' attached — backend
+properties must never reach Org's fontification."
+  (let ((buf (agent-org-buffer-create "hygiene")))
+    (with-current-buffer buf
+      (agent-org-buffer-insert-prompt buf)
+      ;; the stream entry: the real wire path, append-thought ->
+      ;; --open-part -> --append-part-stream
+      (agent-org-buffer-append-thought
+       buf (propertize "streamed thought\n" 'face 'bold))
+      (should (= 1 (ao--count-substrings "streamed thought")))
+      (should-not (text-property-any
+                   (point-min) (point-max) 'face 'bold))
+      ;; the replace entry: open a tool part, then repaint its body with
+      ;; propertized output — the tool path's COMPLETE report shape
+      (agent-org-buffer--open-part buf "tool:hygiene" "ONGOING" "shell" nil)
+      (agent-org-buffer--replace-part-body
+       buf "tool:hygiene"
+       (list (propertize "printed output" 'face 'bold)))
+      (should (= 1 (ao--count-substrings "printed output")))
+      (should-not (text-property-any
+                   (point-min) (point-max) 'face 'bold)))
+    (kill-buffer buf)))
+

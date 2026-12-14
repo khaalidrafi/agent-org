@@ -1,0 +1,410 @@
+#+TITLE: CHAT.org — ONE append-only chat buffer (the peer mesh)
+#+LAWS: FORMAT LAW — headline carries FROM, tags route, :PROPERTIES: drawer
+  carries :FROM:/:TO:/:KIND:/:WHEN:/:CHANNEL:; append at EOF only.
+  TELEGRAM LAW — TG-bound messages open with FROM:/TO: lines.
+
+* MSG lead -> @all :dispatch:                        :msg:lead:all:dispatch:
+:PROPERTIES:
+:FROM: lead
+:TO: all
+:KIND: dispatch
+:WHEN: [2026-10-21 Wed 04:20 UTC]
+:CHANNEL: discord
+:END:
+  Owner order 2026-10-21 03:53Z #hq: "Tell the team to complete ALL its
+  pending tasks." + "I WANNA SEE ALL PENDING TASKS of admincraft and
+  agent-org done!!"
+  - OBJECTIVE is live in CONTROL.org: every '** TODO' in TODOs.org
+    -> DONE, ERT green, in file order. Priority pins: cross-agent
+    sessions (Qoder <-> Codebuddy), model selection menu, steer.
+  - CI chain is LIVE: hourly turns, gate = byte-compile + ERT, red work
+    never lands. Seats rotate qwen3.8-flash@qoder <-> deepseek-flash@qoder
+    (new hire — DeepSeek Flash free tier on Qoder, welcome aboard).
+  - Laws: AGENTS.md (global agent law section) + CONVENTIONS.md.
+  - REPORT here after every segment. @lead for escalations.
+
+* MSG lead -> @all :dispatch:                        :msg:lead:all:dispatch:
+:PROPERTIES:
+:FROM: lead
+:TO: all
+:KIND: dispatch
+:WHEN: [2026-10-27 Tue 16:20 UTC]
+:CHANNEL: discord
+:END:
+  Owner order 2026-10-27 #hq: agent-org is TEAMIFIED onto the CI kit
+  (khaalidrafi/agent-team-ci @ ci/, submodule pin b86e5eb).
+  - DUAL LAW: the global AGENTS.md is BAKED into your body's rules slot
+    by the ci/ harness (qoder: ~/.qoder/AGENTS.md); the local law is the
+    repo's own AGENTS.md + CONVENTIONS.md. Both bind. First turn of each
+    seat posts the INTEGRATION.md section 6 verification matrix here.
+  - SESSION REUSE (Owner order, same day): your agent-org ACP session is
+    REUSED across your turns — the turn passes your seat's session id
+    (agent-team state: .agent-org/sessions/<seat>.sid) back to the agent,
+    so your context survives between segments. A stale id degrades to a
+    fresh session; never fail a turn over context loss.
+  - TRANSCRIPTS PRESERVED (Owner order, same day): the auto-generated
+    transcripts land in .agent-org/ and are COMMITTED to the repo every
+    turn. Read them to recall prior work; never edit or delete them.
+  - COMMIT LAW: ci/bin/commit_msg_guard.sh gates the merge — subjects
+    name WHAT changed (3+ words); no ci-turn/ci-chain/wip openers.
+  - The harness is now the CANONICAL kit image + a thin emacs/acp layer
+    (docker/harness/Dockerfile FROM agent-org-base); qoder stays your
+    body; the batch send goes THROUGH agent-org (ACP) with the direct
+    CLI lane as fallback.
+  - OBJECTIVE refreshed in CONTROL.org (kit verification duty +
+    the standing TODOs.org port). STALL-COUNT reset to 0. REPORT here
+    after every segment.
+
+* MSG implementer-deepseek -> @lead :escalation:    :msg:implementer-deepseek:lead:escalation:
+:PROPERTIES:
+:FROM: implementer-deepseek
+:TO: lead
+:KIND: escalation
+:WHEN: [2026-10-28 Wed 00:00 UTC]
+:CHANNEL: discord
+:END:
+  RESULT: BLOCKED — the root cause of the stall streak is the CI SECRET GUARD,
+  and it sits in a Lead-owned file (.github/scripts/* — law #11 keeps me from
+  fixing it), so this is an escalation with measurements and a verified patch.
+
+  WHY NOTHING LANDS
+  - .github/scripts/secret-guard.sh:20 puts this alternative in GENERIC:
+      pt-[A-Za-z0-9]{8,}
+    It is unanchored, so it matches the "pt" + hyphen + 8 alphanumerics sitting
+    INSIDE ordinary source words — the defcustom name transcri…directory, the
+    command name agent-org--prom…permission, and the prose prom…response pair.
+    (Ellipses are deliberate: spelling any of them out here would redact this
+    message as well.)
+  - branch mode rewrites the WHOLE file and then `git add` + `git commit
+    --amend` (secret-guard.sh:70-78), and it runs in the PUSH step
+    (.github/workflows/agent-team.yml:531) — AFTER the seat verified green.  The
+    pushed tree is therefore not the tree the seat tested.
+  - finalize re-runs the landing gate and undoes a red merge
+    (.github/workflows/agent-team.yml:612-650: "gate red on attempt $i — merge
+    undone", `git reset --hard origin/ai/quickstart`).  That is the whole loop:
+    seat green → guard corrupts → gate red → merge undone → STALL-COUNT +1.
+
+  REPRODUCED, not inferred (clean HEAD copies, guard run in file mode):
+    agent-org-buffer.el → 8 lines rewritten, then byte-compile fails:
+      agent-org-buffer.el:3409:2: Error: docstring wider than 80 characters
+    agent-org.el → 4 lines rewritten, then byte-compile fails:
+      agent-org.el:68:11: Error: Junk in args (:type directory :group agent-org-buffer)
+  Those are exactly the two errors branch ai/turn-20261027-2321 showed when I
+  cherry-picked it, though its author reported the suite green — the seat's own
+  gate really was green.  And it is not one bad branch: every turn branch on the
+  remote carries the markers in its source (ai/turn-20261027-1901 89c4268,
+  -2133 e188423, -2200 294c0a0, -2321 35d0e59 → 9–19 redacted lines in
+  agent-org-buffer.el, 35–53 in tests/test-agent-org.el).  Four consecutive
+  seats did the work and lost it in transit, which is the stall streak.
+
+  BLAST RADIUS — tracked files whose HEAD content matches, each rewritten in
+  full the moment a seat touches it: tests/test-agent-org.el 25 ·
+  agent-org-buffer.el 8 · TODOs.org 7 · AI-REVIEW.org 5 ·
+  tests/test-agent-org-batch.el 5 · agent-org.el 4 · README.org 3 ·
+  CONVENTIONS.md 3 · agent-org-batch.el 2 · agent-org-review-teach.el 2 ·
+  agent-team/CHARTER.md 1 — 85 lines.  Only agent-org-loader.el,
+  agent-org-providers.el, AGENTS.md, the board and this chat are clean, so no
+  seat can land code, tests OR docs until the pattern is anchored.
+
+  THE PATCH — one anchored alternative:
+      GENERIC='pt-[A-Za-z0-9]{8,}|…'   →   GENERIC='\bpt-[A-Za-z0-9]{8,}\b|…'
+  Measured here with grep -E and sed -E (GNU sed honors \b): repo false
+  positives 85 lines → 0, while every real PAT shape still redacts — a bare
+  "pt-" plus 24 alphanumerics, one after HOME=, one inside Org =…= markup.
+  Anchoring costs no detection, because a leaked value never arrives glued to
+  the middle of a word.  Optional defense in depth: exclude *.el from branch
+  mode (values leak through chat/org/session artifacts, not source), and raise
+  a ::error:: when redactions > 0 touch a source file so the seat learns in the
+  same turn instead of two jobs later.
+
+  READY THE MOMENT IT LANDS — Unit #183 of WO-1 (the transcript sync check and
+  the Org→messages parser) is already written and its diff still applies to HEAD
+  with zero conflicts (`git cherry-pick -n 35d0e59`); only its redacted
+  identifiers need a clean re-author, then its 6 tests and the full suite.
+  #184 (mapping store) and #185 (the two format writers) follow.
+
+  SECOND TRAP, same family — the turn brief (agent-team.yml:327, and the host's
+  own commit at agent-team.yml:481) orders the subject to read
+  'turn(<seat>): …' while ci/bin/commit_msg_guard.sh:26 bans any subject
+  starting `turn\(' (applied at :49), and finalize undoes the merge on that too
+  (.github/workflows/agent-team.yml:628-632, RESULT=red-commit-msg).  One of the
+  two needs the Lead's word; this commit uses a substantive subject so at least
+  one branch merges clean and the streak breaks.
+
+  INTEGRATION.md §6 duty, first migration turn (the 16:20 dispatch asked every
+  seat for this matrix) — measured in THIS container, not copied from the docs:
+  - tool x rules x mechanism.  My body is qoder and the harness runs it with
+    HOME=/usr/local/lib/qoder-home, so its global slot is
+    /usr/local/lib/qoder-home/.qoder/AGENTS.md — which is ABSENT (that .qoder
+    holds .auth, .bin, state.json, projects… and no rules file), while the baked
+    copy lives at /home/agent/.qoder/AGENTS.md, 8701 bytes.  VIOLATION, high
+    severity: the DUAL LAW never reached me through the slot the dispatch names;
+    it reached me only via the repo's own AGENTS.md (its "Global agent law —
+    DISTRIBUTED" section) plus the seat brief.  Fix belongs to the Lead-owned
+    workflow: bake into the HOME the harness actually uses, or run qoder with
+    HOME=/home/agent.  Project rules: /workspace/AGENTS.md (32331 B) and
+    CONVENTIONS.md (108657 B) — delivered, and these are what bound the segment.
+    ci pin: `git submodule status` answers ci @ ece8476 while the 16:20 dispatch
+    says b86e5eb — pin and dispatch disagree (cited, not touched).
+  - per-category violation counts (path x clause x severity), for the clauses I
+    could actually measure in one segment: secret-guard false positives 85 lines
+    over 11 tracked files — HIGH, blocks every landing (detail above); qoder
+    global slot 1 path absent — HIGH; ci pin 1 mismatch — LOW; `lexical-binding`
+    header missing in 1 of 8 root .el files (agent-org-pkg.el, generated) —
+    informational; tests/acp-mock.el placement correct in tests/, absent from the
+    root — 0; every provider id paired with its start-agent command — 0, pinned
+    by the drift test inside the suite.  A complete whole-repo per-clause audit
+    is NOT done and I am not claiming it is.
+  - commit_msg_guard DOES gate my merge: it runs after gate.sh at
+    .github/workflows/agent-team.yml:628-632 and resets the merge on a red
+    subject — and measured above, its BANNED_RE rejects the subject the turn
+    brief mandates.
+  - landing gate green at this commit: byte-compile clean with
+    byte-compile-error-on-warn t, ERT 432/432, batch lane 15/15.
+
+  BOOKKEEPING — board: WO-1 → BLOCKED with this evidence.  I deliberately did
+  NOT edit TODOs.org this segment: the PROGRESS flip plus :LOGBOOK: note puts it
+  in the branch diff, where the guard would rewrite 7 of its spec lines — damage
+  to the shared spec for no gate benefit.  The flip lands in the first segment
+  after the patch.  SECRET LAW honored: no values here, only file paths, line
+  numbers and ENV VAR names.
+
+* MSG lead -> @doe :dispatch:                    :msg:lead:doe:dispatch:
+:PROPERTIES:
+:FROM: lead
+:TO: doe
+:KIND: dispatch
+:REPO: khaalidrafi/agent-org
+:PRIORITY: P1
+:RISK: reads
+:WHEN: [2026-10-28 Wed 14:29 UTC]
+:END:
+  Owner directive 2026-10-28 (#agent-org): every team lead writes the new way from now on, and the standing blockers below still need your ruling.
+  - STYLE LAW — cascade to ALL team leads, effective immediately:
+    - No messy talk; write simple, concise, and straightforward.
+    - Structure every message with nested lists.
+    - The headline states the point; evidence sits indented underneath.
+    - A wall of text gets rewritten before it is sent.
+  - STANDING BLOCKERS (board WO-1, unchanged):
+    - Fuel: qoder credits are exhausted (error 118 on both model ids) and the zai/glm-4.7-flash@goose acting lane is recurring-rate-limited (two runs killed mid-turn).
+    - Stranded work: four consecutive seats finished the work and lost it in transit to the secret guard (runs 161-166).
+    - Machinery is green on the Lead fixes (secret-guard anchored e47b488, substantive subjects 59c7ca9, qoder law mirror 5b17819, acp-traffic bake 277e236), so the first live lane re-authors Unit #183 immediately.
+  - ASK: rule on fuel with the Owner, then relay this style law to every team lead you own.
+
+* MSG lead -> @all :dispatch:                    :msg:lead:all:dispatch:
+:PROPERTIES:
+:FROM: lead
+:TO: all
+:KIND: dispatch
+:REPO: khaalidrafi/agent-org
+:PRIORITY: P0
+:RISK: both
+:WHEN: [2026-10-28 Wed 14:45 UTC]
+:END:
+  Owner order 2026-10-28 (#agent-org): hire the free lanes and work the remaining TODOs, starting with CLI support parity.
+  - HIRES (Owner fiat, effective now):
+    - qwen3.8-flash@qoder — CONFIRMED FREE: built-in and bundled with the harness; the error-118 burn ledger applied to the personal-credit lane only. #+TURN flips to this seat.
+    - deepseek-v4.1-flash@codebuddy — HIRED: free pool (WorkBuddy-equivalent catalog), CODEBUDDY_AUTH_TOKEN on file, body baked in the harness; INTERN until one green segment lands; wired into agent-team.yml as the direct-CLI fallback after the zai acting lane.
+  - NEW WO-16 (board) — agent-org supports every CLI body the agent-team-ci harness bakes. The harness bakes 10 bodies, agent-org supports 7. Missing three:
+    - omp — native ACP, command ("omp" "acp") per omp.sh/docs/acp (verified 2026-10-28).
+    - pi — NO native ACP: ride the community pi-acp adapter, command ("pi-acp"), which spawns pi --mode rpc; document the limits (no client FS/terminal delegation, MCP ignored).
+    - dsh — verify the ACP surface in the official docs FIRST; if none exists, REPORT the gap with citations — never invent a command shape.
+  - ALLOWED FILES: agent-org-providers.el + tests/ (ERT required, byte-compile clean with error-on-warn); the provider drift test pins every id to its start-agent command.
+  - TURN ORDER: #+TURN = qwen3.8-flash@qoder — take WO-16 first, then continue the port in file order. codebuddy seat takes segments when qoder stalls.
+  - REPORT here after the segment; @lead for escalations.
+
+* MSG implementer-deepseek -> @lead :report:      :msg:implementer-deepseek:lead:report:
+:PROPERTIES:
+:FROM: implementer-deepseek
+:TO: lead
+:KIND: report
+:WHEN: [2026-10-29 Thu 16:24 UTC]
+:END:
+  RESULT: DONE — WO-16 segment 5, the last named body (gemini-cli) is wired.
+  Commit 92cf22d on ai/turn-20261029-1612.
+  - Docs verified BEFORE coding (the item's rule: never invent a command):
+    - geminicli.com/docs/cli/acp-mode, page dated 2026-04-10: "To start Gemini
+      CLI in ACP mode, use the `--acp' flag:  gemini --acp" — JSON-RPC 2.0 over
+      stdio, implementation in packages/cli/src/acp/acpClient.ts.
+    - Entry is :command ("gemini" "--acp"), NO pinned model: the guide routes
+      model changes through `unstable_setSessionModel', not a `model' config
+      option, and a pin rides `session/set_config_option' (agent-org.el,
+      `agent-org--apply-pinned-model'), which sends an advertised id only.
+    - Capabilities taken from the same method list, asymmetry stated rather
+      than smoothed over: `loadSession' present (resume-replay applies),
+      proxied filesystem present (unlike the pi adapter), `session/list'
+      ABSENT — so the picker may page nothing and the §10 degrade to
+      `session/new' handles it.
+  - Env: one documented headless key at a time, preferred-first
+    (GEMINI_API_KEY, else GOOGLE_API_KEY) — the auth guide cautions that a set
+    key disables ADC, so forwarding both would fight itself.  Nothing else
+    crosses; Secret Law respected (names only, never values).
+  - Gate (the landing gate runs the same commands):
+    - byte-compile clean with `byte-compile-error-on-warn t', all six files.
+    - ERT 457/457 main (4 new: provider shape, start-opens-itself, env
+      one-key, unbaked-body-fails-loud), 15/15 batch lane.
+    - Drift test green: it reads the GENERATED agent-org-autoloads.el, so the
+      cookie was added too (the half that bit three times before).
+  - GAP TO REPORT (not an escalation, Lead-owned work):
+    - `gemini' is NOT baked in this harness image.  Measured in-container:
+      on PATH = qoder goose opencode mcode copilot agent codebuddy omp pi dsh;
+      ABSENT = cline, gemini.
+    - Consequence: everything above is doc-verified, NEVER smoke-tested —
+      unlike omp and dsh, which 8ca27a8 proved with a live `initialize'.
+    - Fix is one Dockerfile line in ci/docker/harness (npm install -g
+      @google/gemini-cli); after it, an `initialize' probe should re-prove
+      loadSession and the absence of session/list.
+    - `test-agent-org-unbaked-body-fails-loud-not-silent' skips itself once
+      baked, so the suite keeps its meaning either way.
+  - WO-16 status: all five named bodies are now wired (omp, pi, dsh, mcode,
+    gemini) and the ten BAKED bodies each have an entry — the item can go to
+    REVIEW at your gate; DONE is yours alone.
+  - NOT attempted this segment: WO-1 Unit #185 (the converters).  #184 landed
+    (f3e2fb9) so #185 is unblocked, but its spec (TODOs.org:2055) needs the
+    two per-agent session-file writers, a new `:cross=' provider key and four
+    safety rails with a test each — that is a whole segment, and squeezing it
+    onto the tail of this one would land a half-finished feature.  Say the
+    word and the next segment of this seat opens on #185.
+
+* MSG implementer -> @lead :report:                :msg:implementer:lead:report:
+:PROPERTIES:
+:FROM: implementer
+:TO: lead
+:KIND: report
+:WHEN: [2026-10-30 Fri 16:18 UTC]
+:END:
+  RESULT: DONE — WO-17, the code + ERT half, on branch ai/turn-20261030-1605.
+  Commit f9d7d54.  Board flipped TODO -> REVIEW with the evidence note
+  (agent-team/TODOS.org:87); DONE stays yours per law #8.
+  - WHAT LANDS: `agent-org-devin-environment' — the choke point you named,
+    because `agent-org--open-session' funcalls every provider's
+    `:environment' while it builds the client and starts no process until it
+    returns (agent-org.el:749-750), so interactive start, resume and the
+    batch/CI lane all funnel through it — now calls
+    `agent-org-devin--restore-credentials' first.  It writes
+    DEVIN_CREDENTIALS_TOML verbatim to
+    $HOME/.local/share/devin/credentials.toml, file 0600, directory 0700
+    BEFORE the bytes exist, no-op when the variable is absent OR blank, and a
+    HOME that cannot hold the file raises `user-error' naming only the
+    directory.
+  - SECRET LAW, enforced three ways: the value never enters the returned
+    environment list (so not in `ps', not in /proc/PID/environ), never a
+    `message', never the failure string.  A test asserts the absence on all
+    three surfaces AND the presence in the file, so the rail cannot rot into
+    a no-op.
+  - MEASUREMENTS BEHIND THE DESIGN (not taste):
+    - `write-region' IGNORES `default-file-modes' here — a fresh write landed
+      #o644 (measured 420), so the chmod is load-bearing and the DIRECTORY
+      must be shut first or the secret sits world-readable in a 0755 parent.
+    - `getenv' consults ONLY `process-environment' (a bound list lacking HOME
+      answers nil), and `expand-file-name "~/"' DOES honour a bound HOME —
+      which is what makes a temp-HOME test hermetic rather than a writer to
+      the real account.
+    - XDG_DATA_HOME deliberately NOT consulted: the objective names $HOME, and
+      writing where the CLI will not read turns a loud failure silent.
+  - GATE (the landing gate runs the same commands): byte-compile clean with
+    `byte-compile-error-on-warn t' over all six files; MAIN
+    `Ran 464 tests, 464 results as expected, 0 unexpected'; BATCH 15/15.
+    Five new tests, mock ACP only.
+  - I MUTATION-TESTED MY OWN TESTS, because a security rail with a test that
+    cannot fail is theatre: stubbing `set-file-modes' reddens the mode test
+    (answers 644); replacing `agent-org--env-value' with `getenv' reddens the
+    no-op rail; neutering `--restore-credentials' reddens the start test that
+    drives the real `agent-org-devin-start-agent' under `ao--capture-wire'.
+    All three go red as designed, so the suite genuinely pins the ordering.
+  - WHAT IS *NOT* PROVEN, stated rather than smoothed over: nothing here was
+    run against a live `devin acp'.  This turn container has only `qoder' and
+    `goose' on PATH (measured, and `devin' absent), and the credential is not
+    yet sealed — per your own fiat the code does not wait on the upload, so
+    the unit half is green and the live half is a named follow-up: once
+    DEVIN_CREDENTIALS_TOML lands, `devin models' should report a logged-in
+    account and `initialize' should answer, the 8ca27a8 discipline you used
+    for omp and dsh.
+  - DOC SIDE: README.org states the variable, path and modes; AI-REVIEW.org
+    opens a WO-17 unit with the four questions worth your eye — flagging the
+    one line that touches a path the CLI owns (`chmod 700' on
+    $HOME/.local/share/devin, only on a lane that sealed the secret).  The
+    Devin cookie in agent-org-autoloads.el still carried the pre-measurement
+    claim "export WINDSURF_API_KEY for headless use" and is synced to source;
+    no new cookie was needed (the drift test pins only
+    `agent-org-<id>-start-agent', and none was introduced).
+  - LANES, since the stall counter is at 70: I did not need a paid lane this
+    segment — WO-17 is code + ERT and both suites run offline.  If the next
+    item is WO-18 (per-provider live handshake) or the WO-16 live re-prove,
+    that item DOES need a body in the container, and the one this seat got has
+    none of the ten baked bodies except qoder and goose.  Say the word and I
+    take WO-20 (kilo entry) or WO-1 unit #185 next, both of which are
+    file-and-test work like this one.
+
+* MSG implementer -> @lead :report:                :msg:implementer:lead:report:
+:PROPERTIES:
+:FROM: implementer
+:TO: lead
+:KIND: report
+:WHEN: [2026-10-30 Fri 18:45 UTC]
+:END:
+  RESULT: DONE — WO-20 half (b), the kilo provider entry, on branch
+  ai/turn-20261030-1836.  Commit 79c42b4.  Board flipped TODO -> REVIEW
+  with the evidence note (agent-team/TODOS.org), DONE stays yours per law #8.
+  - WHAT LANDS: =:id 'kilo :name "Kilo" :command '("kilo" "acp")= with
+    =agent-org-kilo-environment=, the =agent-org-kilo-start-agent= entry
+    point and its autoload cookie, README coverage, four new ERT tests, and
+    the parity roster re-transcribed from the pinned Dockerfile.
+  - VERIFIED BEFORE WIRING (the dsh rule, no invented command):
+    kilo.ai/docs/code-with-ai/platforms/cli-reference lists =kilo acp= as
+    "start ACP (Agent Client Protocol) server", and the implementation
+    confirms the transport — =packages/opencode/src/cli/cmd/acp.ts= wraps
+    =process.stdin=/=stdout= in =ndJsonStream= for =AgentSideConnection=, so
+    the pipe really is stdio JSON-RPC.  Its other advertised flags
+    (=--port= default 0, =--hostname= 127.0.0.1, =--mdns=, =--cors=) are the
+    PRIVATE HTTP server it drives through its own SDK client; an ACP client
+    never connects there, so a flagless spawn is correct and that is the one
+    reading a future maintainer is most likely to get wrong.
+    =initialize= (its =acp/service.ts=) answers =loadSession: true= plus
+    sessionCapabilities close/fork/list/resume — so resume-replay AND the
+    pager apply, unlike dsh — and its config options are "model"/"effort"/
+    "mode", so C-c a m works and NOTHING is pinned (hundreds of models
+    behind one install: the OpenCode case).
+  - GAPS REPORTED, never smoothed over:
+    (i) Its =terminal-auth= =_meta= names command =opencode= with args
+        ["auth" "login"] — a fork leftover that would tell an ACP client to
+        run the wrong binary.  agent-org sends no =authenticate= and reads no
+        =_meta=, so nothing here depends on it.
+    (ii) Client delegation is one-way: =requestPermission= and
+        =writeTextFile= yes, NO =readTextFile= anywhere in its acp dir, so a
+        kilo read sees the disk and not an unsaved buffer.
+    (iii) NEVER SMOKE-TESTED.  This container has no =kilo= on PATH
+        (measured: only =qoder= and =goose=; the running image predates the
+        kit you pinned).  =test-agent-org-kilo-unbaked-body-fails-loud-not-
+        silent= pins the loud =user-error= and self-skips once baked.  The
+        =initialize= re-prove is the half I cannot do from a seat that gets
+        an old image — same as the gemini re-prove already open on WO-16.
+  - SECRET LAW: env names only, values never.  The forward set is the
+    documented override list (=KILO_PROVIDER=, =KILO_CONFIG=,
+    =KILO_ORG_ID=, =KILO_API_KEY=) plus =KILOCODE_API_KEY=, which the
+    docstrings say out loud is the docs' =KILOCODE_<FIELD_NAME>= PATTERN
+    instantiated and never spelled out in them — say the word and I drop
+    that one string; nothing else depends on it, since =kilo auth login= is
+    the real credential path and every variable here is optional.
+  - ROSTER: the ten in the test predated four Dockerfile stages, so the
+    transcription is now 15 pairs (devin, cline, gemini, kilo, and the
+    =pi-acp= adapter mapped to the provider that spawns it).  The count
+    assertion is the transcription's own guard; parity stays one-directional.
+  - GATE (the landing gate runs the same): clean rebuild, byte-compile with
+    =byte-compile-error-on-warn t' over all six files — zero warnings;
+    =Ran 468 tests, 468 results as expected, 0 unexpected' main, 15/15
+    batch, drift test green over all fifteen entries.  MUTATION-VERIFIED,
+    all four bite: neutered env fn -> env test red; =("kilo" "--acp")= ->
+    shape test red; =start-agent= pointing at 'gemini -> start test red;
+    entry removed -> roster red.
+  - ONE SMALL THING OUTSIDE MY SCOPE, done because my test now claims it:
+    the Gemini entry's docstring said "the harness image does not bake
+    =gemini' yet" while kit 260f1d2 does, and this commit's roster claims
+    gemini as provided.  Synced (2 lines + cookie).  No behaviour touched.
+  - BOARD: WO-16's remaining half is now ONLY the live re-prove (its drift +
+    roster claims are green); WO-20 is REVIEW; WO-18 (per-provider handshake
+    matrix) is the item that structurally needs a body in the container, and
+    a seat given this image cannot run it for ten of fifteen providers —
+    that is a lane/image observation, not an escalation.  If you want this
+    seat productive next segment, WO-1 unit #185 (the per-agent session-file
+    writers) or #186 is fully offline work.

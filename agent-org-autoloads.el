@@ -401,6 +401,53 @@ authenticate before starting (`codebuddy --acp')." t)
 Start an interactive Cline agent-org chat.
 Cline's CLI serves ACP over `--acp'; it keeps its own credential store, so
 sign in once outside Emacs (see https://cline.bot/cli) before starting." t)
+(autoload 'agent-org-omp-start-agent "agent-org-providers" "\
+Start an interactive OMP (oh-my-pi) agent-org chat.
+OMP serves ACP natively on stdio (`omp acp'); it authenticates from its own
+stored credentials or `PI_*' environment fallbacks, so run `omp' and
+`/login <provider>' once outside Emacs if this fails to start
+(https://omp.sh/docs/acp)." t)
+(autoload 'agent-org-pi-start-agent "agent-org-providers" "\
+Start an interactive Pi agent-org chat through the `pi-acp' adapter.
+Pi has no ACP server of its own: this spawns `pi-acp', which bridges ACP
+stdio to `pi --mode rpc' (github.com/svkozak/pi-acp, `npm install -g
+pi-acp' -- the harness image bakes `pi' but not the adapter).  Expect the
+adapter's documented limits — no client filesystem or terminal delegation,
+and MCP servers are not passed through to pi.  Pi keeps its own provider
+config, so configure that outside Emacs first." t)
+(autoload 'agent-org-dsh-start-agent "agent-org-providers" "\
+Start an interactive DSH (DeepSeek Harness) agent-org chat.
+ACP is a profile there, not a flag: this spawns `dsh --profile acp', which
+auto-initializes on first use (apps/cli/README in deepseek-ai/deepseek-
+harness).  The automation surface omits `session/load', so a DSH chat opens
+fresh and resumes by listing rather than replaying history; store the key
+through dsh's own settings or export DEEPSEEK_API_KEY." t)
+(autoload 'agent-org-gemini-start-agent "agent-org-providers" "\
+Start an interactive Gemini CLI agent-org chat.
+Gemini CLI serves ACP over stdio with the `--acp' flag (`gemini --acp', see
+https://geminicli.com/docs/cli/acp-mode); it keeps its own credentials —
+sign in with a Google account once outside Emacs, or export GEMINI_API_KEY
+for the documented headless path.  The harness image bakes it from ci kit
+260f1d2; everywhere else install it with `npm install -g
+@google/gemini-cli'." t)
+(autoload 'agent-org-kilo-start-agent "agent-org-providers" "\
+Start an interactive Kilo Code agent-org chat.
+Kilo Code serves ACP natively on stdio (`kilo acp' — spelled out in its own
+CLI Command Reference); it keeps its own credential store, so run
+`kilo auth login' once outside Emacs before starting.  One install fronts
+many providers and hundreds of models, so this opens on the account default
+and `agent-org-set-session-model' (C-c a m) moves between them.  Note the
+limit read from its source: a kilo chat proxies permission and file WRITES
+to the editor but reads files locally, so an unsaved buffer is invisible to
+it (https://kilo.ai/docs/code-with-ai/platforms/cli-reference)." t)
+(autoload 'agent-org-devin-start-agent "agent-org-providers" "\
+Start an interactive Devin agent-org chat.
+Devin serves ACP natively on stdio (`devin acp' — the subcommand Zed,
+JetBrains and Xcode spawn); authenticate once outside Emacs with
+`devin auth login' — the only credential the local ACP server honors
+(WINDSURF_API_KEY serves Devin's cloud sessions, not local ACP).
+A machine with no browser can carry that login file instead: export
+DEVIN_CREDENTIALS_TOML and it is placed before the spawn." t)
 (register-definition-prefixes "agent-org-providers" '("agent-org-"))
 
 

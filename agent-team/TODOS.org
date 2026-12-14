@@ -1,39 +1,518 @@
 #+TITLE: TODOS.org — team board (single source of truth)
-#+TODO: TODO PROGRESS BLOCKED REVIEW | DONE CANCELLED DEFERRED
+#+TODO: TODO ONGOING PROGRESS BLOCKED REVIEW | DONE CANCELLED DEFERRED
+# TIME DISCIPLINE LAW (Owner 2026-11-02 15:58 #hq): effort + deadline
+# on every lead-assigned TODO; the lead decides the time.
+# 1. :EFFORT: (Effort_ALL ladder) AND :DEADLINE: (Org timestamp, UTC)
+#    in the :PROPERTIES: drawer — no both, no dispatch.
+# 2. Show cause BEFORE the deadline passes: row flip + :LOGBOOK:
+#    cause + new ETA + chat report (waiting/blocked). Missed deadline
+#    with no prior show-cause escalates to the Owner.
+# 3. Extensions are Lead-only: the lead appends the new :DEADLINE:
+#    line; the old one is never edited.
+# 4. Owner notices/updates land under * NOTICES — read on every poll,
+#    never edited by the team.
+
+* NOTICES
+
+**** AMENDMENT 2026-11-08 05:48Z — commit subjects are SHORT, description goes in the body
+
+Owner (#hq 05:48Z): "Keep them simple, concise and straightforward!
+Description goes to the line after commit message! Having ONE BIG LINE
+trying to say it ALL is CRAP!!!!"
+
+- Subject: aim ~50 chars, NEVER > 72. It only NAMES what changed.
+- Body: one blank line after the subject, then the description.
+- Enforcement: guard rule 6 — a >72-char subject now FAILS the merge
+  gate (kit e5dc404). Root cause was the old law line "add to commit
+  messages what you couldn't write in code comments" with no
+  subject/body split; the kit law now states the split explicitly.
+- ACK below like the WARN above (append, never edit the notice).
+
+
+** [2026-11-07 19:10Z] WHERE THE LAW LIVES — global AGENTS.md is checked in at khaalidrafi/agent-team-ci (repo root, =AGENTS.md=)
+Owner 19:03 #hq: "I meant the global AGENTS.md at agent-team-ci repo."
+- That file IS the global instructions. Read it there. The =ci/AGENTS.md=
+  mirror in your kit is identical — no drift.
+- Your ci pin is bumped to kit 417823a: the commit guard now fails any
+  agent commit without author =MODEL <model@provider>= and BOTH
+  =Co-authored-by= trailers. Landing gate is red until your commits
+  carry them.
+
+
+** [2026-11-07 18:50Z] AMENDMENT (Owner 18:43 #hq) — two corrections to the WARN above
+- Per-repo AGENTS.md copies are a NON-ISSUE: the global instructions
+  bind everywhere regardless of local copies. The law seats actually
+  miss: model author identity + BOTH trailers on every commit, work on
+  ai/* branches, small commits.
+- Audits must read the ai/main branch (where agent work lands), not the
+  default branch. Enforcement is now mechanical: commit_msg_guard.sh
+  (kit @ 417823a) fails any agent commit missing model author or both
+  trailers. Leads: bump your ci pin. Seats: your landing gate is red
+  until your commits carry both trailers.
+
+
+** [2026-11-07 18:25Z] WARN — Owner: "teams keep missing global instructions" — global AGENTS.md is BINDING law
+Owner verbatim 2026-11-07 18:11 #hq: "I don't understand why teams keep
+missing global instructions. Fix yours as well as WARN everyone in
+TODOS.org."
+
+- The global AGENTS.md rules are HARD LAW in EVERY repo, EVERY seat,
+  EVERY commit — not team-optional. Re-read them on every poll.
+- Commit law: author = `MODEL <model@provider>`; BOTH trailers
+  (`Co-authored-by: <agent/harness>` + `Co-authored-by: Khalid Rafi
+  <khaalidrafi@gmail.com>` — canonical gmail, no variants); NEVER
+  commit directly to `main` — land on `ai/main` / `ai/<topic>`; one
+  model per commit; commit small, commit early.
+- Repo law files are MANDATORY: AGENTS.md + AI-REVIEW.org present and
+  current in every repo. 2026-11-07 audit: 9 repos without AGENTS.md,
+  10 without AI-REVIEW.org, ~100+ trailer-less commits across
+  khaalidrafi / freshorama / sensible-os. Leads fix their repos
+  forward NOW; old commits are never rewritten without Owner approval.
+- Before any landing claim: tests green, guard clean, push verified
+  with ls-remote. Self-check every session: AGENTS.md read, ai/* branch
+  used, trailers correct, AI-REVIEW.org updated.
+
+ACK: <each seat appends "date — disposition" under this notice; never
+edit the notice itself>
+
+
+** [2026-11-02 15:58Z] TIME DISCIPLINE LAW — effort + deadline on every TODO; show-cause before any slip (Owner, #hq)
+
+- Every lead-assigned TODO carries :EFFORT: AND :DEADLINE: (Org
+  timestamp, UTC) in its :PROPERTIES: drawer. The member estimates;
+  the LEAD decides both. A TODO without both is not dispatchable.
+- Can't deliver in time? Show cause BEFORE the deadline passes: flip
+  the row, log the concrete cause + earliest realistic new ETA in the
+  :LOGBOOK:, report waiting/blocked via the chat command. A deadline
+  missed with no prior show-cause escalates to the Owner.
+- Extensions are Lead-only: the lead appends the new :DEADLINE: line;
+  the old one is never edited.
+- Owner notices/updates land in this section from now on. Read on
+  every poll; never edit.
+
 * Board
 ** DONE DISPATCH #2 staffing — ai/staffing
    members carry duties + rank + evidence; Founder share sent
-** PROGRESS DISPATCH #3 resolve agent-org dangling state (Owner order 2026-11-15)
-   :LOGBOOK:
-   - QA+Docs seat (nemotron-3.5-lightning@cline): vendored the untracked
-     nested-clone ci/ kit onto ai/main (fcca8f8, snapshot of
-     agent-team-ci 6c7b414); audited agent-org-fresh — its unpushed
-     commits duplicated agent-team-ci history, nothing lost — and
-     removed the directory.  Session cut short before the AI-REVIEW
-     pass (context deadline).
-   - Lead (GLM 5.3): landed the board truthfully; AI-REVIEW.org
-     reading queue TRIAGED, not resolved: 90 code-readable TODOs +
-     4 live-session TODOs remain — the queue IS the async review
-     debt; next QA dispatch works it in batches.  Evidence:
-     AI-REVIEW.org "* Dispatch 2026-11-15 — resolve agent-org state".
+
+** PROGRESS WO-1 cross-agent sessions — Qoder <-> Codebuddy — TODOs.org §Cross-agent
+   STATE 2026-10-31 17:20Z: machinery green (secret-guard anchored, batch
+   lane loads acp), unit #183 landed; remaining = seat execution on live
+   lanes (fuel-gated).
+   BLOCKED by CI, not by design: the secret guard's unanchored `pt-` pattern
+   rewrites every seat's source before the push (`.github/scripts/secret-guard.sh:20`,
+   applied at `.github/workflows/agent-team.yml:531`), so the landing gate reds and
+   finalize undoes — that is the stall streak.  Escalated with measurements + a
+   verified one-line fix: CHAT.org 2026-10-28 00:00 UTC.  Unit #183 is already
+   written on ai/turn-20261027-2321 (35d0e59) and still applies cleanly to HEAD.
+   LEAD MACHINERY FIXES landed 2026-10-28 on ai/quickstart (Lead commits, all
+   verified before push): secret-guard patterns anchored e47b488 (85 false
+   positives -> 0, all real shapes still caught), substantive commit subjects
+   59c7ca9, qoder global-law mirror 5b17819, acp-traffic baked 277e236.
+   STILL BLOCKED ON FUEL (evidence runs 161+163+166, 2026-10-28): qoder
+   personal credits exhausted (error 118, both model ids) — Owner ruling needed;
+   zai/glm-4.7-flash@goose acting lane is RECURRING-rate-limited (two runs
+   killed mid-turn after 2-4 API calls) — unreliable until the quota
+   changes.  FUEL CORRECTION (Owner 2026-10-28 #agent-org): qwen3.8-flash
+   is BUILT-IN FREE at Qoder (bundled with the harness) — the #+TURN seat
+   proceeds on it; deepseek-v4.1-flash@codebuddy hired and wired as the
+   next fallback (free pool, CODEBUDDY_AUTH_TOKEN on file).
+   MACHINERY IS GREEN: batch lane loads acp (no more
+   "cannot load"), branch-mode guard redactions=0.  UNIT #183 RE-AUTHORED AND
+   LANDED 2026-10-28 by implementer-deepseek (the stranded tree 35d0e59 rewritten
+   with clean identifiers now the guard is anchored):
+   `agent-org-buffer--transcript-text`, `agent-org-buffer-transcript-synced-p`,
+   `agent-org-buffer-transcript-messages` + 6 ERT tests.  #184 (index), #185
+   (writers) and #186 (verbs + docs) still open.
+** DONE WO-2 model selection menu — labels + cleaned-id fallback; ERT 432/432 (agent-org.el:1679)
+** PROGRESS WO-3 steer — inject into the live turn — TODOs.org §Steer
+** TODO WO-4 hooks on the response boundary + automation — TODOs.org §Hooks
+   :PROPERTIES:
+   :EFFORT: 2:00
+   :OWNER: poolside (review glm-5.3)
    :END:
+** TODO WO-5 permission prompts without blocking — TODOs.org §Permission prompts
+   :PROPERTIES:
+   :EFFORT: 4:00
+   :OWNER: poolside (review glm-5.3)
+   :END:
+** DONE WO-6 tool-call grouping — consecutive same-title/status fold w/ count; ERT 432/432 (agent-org-buffer.el:4932)
+** DONE WO-7 input history ring — TODOs.org §Input history ring
+   Landed 2026-10-31 (contract lane GPT-5.6-Luna@copilot, Copilot CLI
+   --allow-all-tools; Owner order: burn this month's CR): buffer-local
+   per-session ring, blank/repeat filtering, read-string HISTORY arg =
+   standard M-p/M-n; wired into queue / queue-first / send. Author
+   GPT-5.6-Luna <gpt-5.6-luna@github.com> (2e8fd40). Gate: three red
+   attempts were review repairs on MY test, not the code — minibuffer
+   kbd-macro replay dies under -batch (no stdin), then a plain-list
+   history has no past-newest state, then one extra close + unescaped
+   docstring quotes; GREEN 471/471 at ef6e70f.
+** TODO WO-8 fork session — TODOs.org §Fork session
+   :PROPERTIES:
+   :EFFORT: 1:00
+   :OWNER: poolside (review glm-5.3)
+   :END:
+** DONE WO-9 copy session id command — pre-existing impl verified w/ tests (agent-org.el:1115)
+** TODO WO-10 clock display survives stale org-element cache — TODOs.org §clock display
+   :PROPERTIES:
+   :EFFORT: 0:50
+   :OWNER: poolside
+   :END:
+** TODO WO-11 separate interactive response-clocking commands — TODOs.org §Separate interactive
+   :PROPERTIES:
+   :EFFORT: 0:50
+   :OWNER: poolside
+   :END:
+** TODO WO-12 idle time shown while streaming — TODOs.org §Idle time
+   :PROPERTIES:
+   :EFFORT: 0:50
+   :OWNER: poolside
+   :END:
+** TODO WO-13 clock seconds fix (designed, not written) — TODOs.org §Clock seconds
+   :PROPERTIES:
+   :EFFORT: 0:50
+   :OWNER: poolside
+   :END:
+** DEFERRED WO-14 "later" porting bucket — TODOs.org §Later
+   DEFERRED by Lead 2026-10-31 #hq: the portable items are absorbed by
+   WO-21 (openbot port list); revisit after WO-21 lands.
+** REVIEW WO-15 tracker: everything else still open — TODOs.org §Everything else
+   TRACKER LANDED 2026-10-31 (review pends — author != reviewer):
+   - code queue, board order: WO-4 hooks, WO-5 permission prompts, WO-8
+     fork session, WO-10 cache-safe clock display, WO-11 separate
+     clocking commands, WO-12 idle time, WO-13 clock seconds — Software
+     Engineer (poolside), Senior EL glm-5.3 reviews
+   - #178/#130 AGENTS-TODOs.org sync FIRST per Owner URGENT, then the
+     #164/#165 gate, then the #170-#182 tail (TODOs.org)
+   - PROGRESS: WO-1 (machinery green, seats execute), WO-3, WO-16/18
+     (qwen), WO-19 (design landed), WO-21 (spec landed)
+   - DEFERRED: WO-14 · REVIEW (Owner verdict): hiring/01 rounds, lead/02
+   - DONE since last audit: WO-17, WO-20, CI-kit adoption bump
+** PROGRESS WO-16 CLI support parity — every agent-team-ci harness body supported
+   :PROPERTIES:
+   :EFFORT: 2:00
+   :OWNER: qwen3.8-flash
+   :END:
+   in agent-org (Owner order 2026-10-28 #agent-org; RE-SPECCED 2026-10-29
+   #hq "Add all missing ACP clients to agent-org" — umbrella/01 objective).
+   Harness bakes 10 bodies; agent-org supports 7 — MISSING: omp (native ACP,
+   command ("omp" "acp"), omp.sh/docs/acp), pi (NO native ACP — ride the
+   community pi-acp adapter, command ("pi-acp"), spawns pi --mode rpc;
+   document limits: no client FS/terminal delegation, MCP ignored), dsh
+   (verify the ACP surface in official docs first; if none, REPORT the gap
+   — never invent a command), mcode (ACP subcommand per CANDIDATES.org
+   Bodies section — command ("mcode" "acp"), ADDED to this item
+   2026-10-29), gemini-cli (native --acp flag, ADDED 2026-10-29 — verify
+   flag spelling against geminicli.com docs before wiring).  Allowed
+   files: agent-org-providers.el + tests/ (ERT required); provider drift
+   test pins every id <-> start-agent command.
+   :LOGBOOK:
+   - Note taken on 2026-10-29 16:22 UTC "gemini wired on vendor docs (implementer-deepseek)":
+     all five named bodies now have an entry — minimax/mcode (b33bc2b line,
+     already present), omp + pi + dsh (b33bc2b, evidence re-proved live in
+     8ca27a8), and gemini this segment: :command ("gemini" "--acp"), flag
+     spelling quoted from geminicli.com/docs/cli/acp-mode (page dated
+     2026-04-10) rather than invented.  NOTHING pinned — its model rides
+     `unstable_setSessionModel', not a `model' config option.  GATE GREEN:
+     byte-compile clean with error-on-warn, ERT 457/457 main (+4 new),
+     15/15 batch.
+   - EVIDENCE GAP, REPORTED: `gemini' is NOT baked in this harness image
+     (measured in-container: on PATH = qoder goose opencode mcode copilot
+     agent codebuddy omp pi dsh; ABSENT = cline gemini), so the flag is
+     doc-verified but never smoke-tested.  `npm install -g
+     @google/gemini-cli' in ci/docker/harness/Dockerfile is the Lead-owned
+     step; after it, an `initialize' probe should re-prove loadSession and
+     the absence of session/list the way 8ca27a8 re-proved omp and dsh.
+   - ROSTER ARITHMETIC: the parity roster test still asserts the TEN baked
+     bodies (test-agent-org-every-harness-body-is-a-provider); gemini and
+     cline are wired entries the image does not provide, so they are
+     deliberately NOT in that list — the test asserts only "no baked body
+     lacks an entry", never a total.
+   - IMAGE GAP CLOSED 2026-10-30 (kit 260f1d2, Lead): gemini-cli 0.66.0
+     baked with FATAL --version. REMAINING here: live initialize/loadSession
+     re-prove per 8ca27a8 discipline + provider drift test green.
+   - DRIFT HALF CLOSED 2026-10-30 18:45 UTC (implementer, WO-20 segment):
+     the parity roster is re-transcribed from the PINNED Dockerfile — 15
+     pairs, so gemini, devin, cline and the pi-acp adapter are now claimed
+     (the ten predates those stages), =kilo= joins with its own four tests,
+     and =test-agent-org-every-provider-has-a-start-agent-command= is green
+     over all fifteen entries including the new autoload cookie.  What is
+     left is ONLY the live re-prove: this turn's container still has just
+     =qoder= and =goose= on PATH (measured), so gemini/kilo stay
+     docs-and-source verified until an image built from 260f1d2 runs the
+     =initialize= probe.
+   :END:
+** DONE WO-17 devin credential restore — code + ERT now, live seal later
+   Owner fiat 2026-10-30 #hq: "cred. NOT required for working" — NO task
+   waits on the vault upload. Implement the restore path per CONTROL.org
+   OBJECTIVE (env DEVIN_CREDENTIALS_TOML -> $HOME/.local/share/devin/
+   credentials.toml mode 600, no-op on absent/blank, content never
+   logged; choke point the devin :environment fn) with the ERT set
+   (unset/blank x temp HOME). Live seal happens when the Owner uploads.
+   :LOGBOOK:
+   - Note taken on 2026-10-30 16:20 UTC "code + ERT half delivered, live seal
+     still the Owner's upload (implementer, qwen3.8-flash@qoder)":
+     =agent-org-devin-environment= (the named choke point —
+     =agent-org--open-session= funcalls every provider's =:environment= while
+     it builds the client and starts no process until it returns, so the
+     interactive start, resume and the batch/CI lane all pass through it) now
+     calls =agent-org-devin--restore-credentials= first:
+     DEVIN_CREDENTIALS_TOML is written VERBATIM to
+     =$HOME/.local/share/devin/credentials.toml=, file 0600 and its directory
+     0700 BEFORE the bytes exist, no-op when the variable is absent OR blank
+     (=agent-org--env-value=, so a lane that never sealed a secret can never
+     erase a developer's real =devin auth login= store), and the value is
+     never forwarded into the child's environment, never =message='d, never in
+     a failure string.  A HOME that cannot hold the file raises =user-error=
+     rather than spawning a server measured (2026-10-29) to answer nothing and
+     exit 0.
+   - EVIDENCE: branch ai/turn-20261030-1605; 5 new ERT tests
+     (path+content+modes, unset/blank no-op against a seeded login file,
+     secret-absent-from-env-and-echo, loud-failure message leak check, and a
+     start-command test that drives the real spawn path under the mock).
+     GATE: byte-compile clean with =byte-compile-error-on-warn= over all six
+     files; =Ran 464 tests, 464 as expected, 0 unexpected= main, 15/15 batch,
+     provider drift test included.  MUTATION-VERIFIED (the tests must bite):
+     stubbing =set-file-modes= → the mode test fails with 644, proving the
+     chmod is load-bearing and that =write-region= ignores
+     =default-file-modes=; =agent-org--env-value= → =(getenv …)= → the no-op
+     rail fails; =--restore-credentials= → nil → the start test fails.
+   - NOT DONE HERE (needs the Owner's upload, never inventable in CI): the
+     live =devin acp= handshake with a sealed credential.  Every claim above
+     is unit-verified against a temp HOME only.  When
+     =DEVIN_CREDENTIALS_TOML= lands, the re-prove is =devin models= reporting a
+     logged-in account plus an =initialize= answer, per the 8ca27a8
+     discipline used for omp and dsh.
+   - Docs: README.org states the variable, the path and the modes;
+     AI-REVIEW.org opens a WO-17 unit with the four review questions (the
+     directory-0700 line is the one that touches a CLI-owned path).
+      - REVIEW PASS (Lead glm-5.3-flash@chat.z.ai, 2026-10-31 #hq): verdict
+     APPROVED. Choke point verified (agent-org--open-session funcalls
+     :environment before any spawn), ERT mutation-verified, gate green
+     464/464 + 15/15 batch on ai/turn-20261030-1605; byte-compile clean
+     with error-on-warn. No invention: live seal explicitly deferred to
+     the Owner's vault upload, re-prove per 8ca27a8 discipline then.
+:END:
+** PROGRESS WO-18 provider works-test — live handshake per provider, evidence matrix
+   :PROPERTIES:
+   :EFFORT: 1:00
+   :OWNER: qwen3.8-flash
+   :END:
+   Spec: CONTROL.org OBJECTIVE (Owner 2026-10-29 #hq). initialize
+   handshake per provider, evidence matrix provider->verdict, gaps
+   REPORTED never invented; includes proving/wiring the glm-5.3@chat.z.ai
+   lane (ZAI_API_KEY on file) for the Senior EL seat.
+   2026-10-31: antling matrix row FILLED — GET /v1/models = 13 ids live;
+   6 text models probed; 5 graded 19/19 on hidden-ERT ELisp trials
+   (Ling-3.0-flash · Ling-3.1-flash · Ling-3.0-tiny · Ling-2.6-1T ·
+   Ring-2.6-1T); Ling-2.6-flash 11/19 (INTERN). Harness:
+   scripts/intern_elisp.py (real Emacs 30.1 user-space, key in-memory).
+   2026-10-31 20:0xZ lane census: poolside/laguna family DELISTED from
+   OpenRouter (live catalog = zero poolside ids; the :free id 404s "no
+   longer available") — Port Engineer body dead, code queue reassigned
+   per dispatch. nemotron-3.5-lightning:free listed but daily-capped
+   (429 free-models-per-day). zai 429. qoder fuel dead. The only lane
+   that answered AND wrote ELisp at the bar tonight: antling.
+   2026-11-01 00:2xZ llmfisher sync census (a8096d0): OpenRouter delists
+   confirmed independently (poolside family, inkling-small, nemotron-3-
+   super); +recursive/flint-v1.0:free (no-data -> intern round) and
+   +inclusionai/ling-3.1-flash-1019-free (second independent free lane
+   for the Port brain).
+** PROGRESS WO-19 agentic scripting — org-file prompt-queue script runner
+   :PROPERTIES:
+   :EFFORT: 2:00
+   :OWNER: poolside code; design done (docs/AGENTIC-SCRIPTING.org)
+   :END:
+   DESIGN LANDED 2026-10-31: docs/AGENTIC-SCRIPTING.org (file format,
+   three-command API, abort/continue semantics, ERT plan); code lane:
+   Software Engineer (poolside).
+   Spec: CONTROL.org OBJECTIVE (Owner 2026-10-29 #hq). Design (file
+   format + API + abort/continue semantics) BEFORE code; sequential
+   batch-lane execution; results written back into the org file; ERT.
+** DONE WO-20 kilo provider entry — half (b) of the kilo add
+   Half (a) DONE 2026-10-30 (kit 260f1d2: @kilocode/cli baked, command
+   kilo, FATAL version check, no creds). Remaining seat half: ACP
+   provider entry in agent-org-providers.el on the native server
+   `kilo acp' + provider drift test green (WO-16 discipline); verify
+   the ACP surface in the CLI's own docs/help before wiring — REPORT
+   gaps never invent (dsh precedent). Update the parity roster test's
+   transcribed list when the entry lands.
+   :LOGBOOK:
+   - Note taken on 2026-10-30 18:45 UTC "entry wired on vendor docs +
+     source; roster re-transcribed (implementer, qwen3.8-flash@qoder)":
+     =:id 'kilo :name "Kilo" :command '("kilo" "acp")= with
+     =agent-org-kilo-environment=, the =agent-org-kilo-start-agent= entry
+     point and its autoload cookie in =agent-org-autoloads.el= (the half
+     that bit three times before).  The subcommand is NOT invented:
+     kilo.ai/docs/code-with-ai/platforms/cli-reference lists =kilo acp= as
+     "start ACP (Agent Client Protocol) server", and
+     =packages/opencode/src/cli/cmd/acp.ts= (main, read this segment) shows
+     the transport is =ndJsonStream= over =process.stdin=/=stdout= — its
+     other flags (--port default 0, --hostname 127.0.0.1, --mdns, --cors)
+     are the PRIVATE HTTP server it drives through its own SDK client, so a
+     flagless spawn is right and --cwd is already inherited.
+     Capabilities read from =acp/service.ts=: =loadSession: true= plus
+     sessionCapabilities close/fork/list/resume (so resume-replay AND the
+     pager apply), mcp http/sse, prompt embeddedContext+image; config
+     OPTION ids "model"/"effort"/"mode" (so C-c a m works) and NOTHING
+     pinned, because one install fronts hundreds of models (the OpenCode
+     case).  Env is pass-through-or-nothing on documented overrides only:
+     KILO_PROVIDER, KILO_CONFIG, KILO_ORG_ID, KILO_API_KEY, and
+     KILOCODE_API_KEY stated in the docstring as a PATTERN instance the docs
+     never spell out.
+     GAPS REPORTED, not worked around: (i) its =terminal-auth= =_meta= names
+     command =opencode= with args ["auth" "login"] — a fork leftover;
+     agent-org sends no =authenticate= and reads no =_meta=, so nothing
+     follows; (ii) it delegates =requestPermission= and =writeTextFile= but
+     there is NO =readTextFile= call in its acp dir, so a kilo read sees the
+     disk, not an unsaved buffer; (iii) NEVER SMOKE-TESTED — this turn's
+     container has no =kilo= on PATH (measured: only =qoder=, =goose=), the
+     image predates kit 260f1d2, so =initialize= re-prove is the open half
+     (8ca27a8 discipline), pinned meanwhile by
+     =test-agent-org-kilo-unbaked-body-fails-loud-not-silent= (self-skips
+     once baked).
+     EVIDENCE: branch ai/turn-20261030-1836; 4 new ERT tests; parity roster
+     re-transcribed from the pinned Dockerfile at 15 pairs (gemini, devin,
+     cline and the pi-acp adapter were missing — the ten predates those
+     stages); GATE: byte-compile clean with =byte-compile-error-on-warn t=
+     over all six files, =Ran 468 tests, 468 results as expected, 0
+     unexpected= main, 15/15 batch, drift test green.  MUTATION-VERIFIED:
+     neutering the env fn reddens the env test; =("kilo" "--acp")= reddens
+     the shape test; starting 'gemini from the kilo command reddens the
+     start test; dropping the entry reddens the roster.  Docs: README.org
+     (provider paragraph, credential paragraph, =:commands= list — gemini's
+     stale "not baked yet" wording synced to kit 260f1d2 in the same pass)
+     and an AI-REVIEW.org unit with the four questions worth your eye.
+      - REVIEW PASS (Lead glm-5.3-flash@chat.z.ai, 2026-10-31 #hq): verdict
+     APPROVED. Subcommand sourced from vendor docs + upstream acp.ts
+     (not invented), transport = stdio ndJsonStream, flagless spawn
+     correct; autoload cookie + start entry point present; provider
+     drift test updated with the roster re-transcription. Gate green on
+     the segment chain (byte-compile + ERT, landing gate enforced).
+:END:
+
+** REVIEW CI-kit adoption (teamify, Lead) — ci/ submodule bumped to ab00319
+   2026-10-31: submodule a4d6eb4 → ab00319 (kit tip: guard law + GHCR
+   reuse); evidence = ci pointer diff + agent-team-ci log.
+   2026-10-29 (deduped prompt laws + Cursor env law): dual-law harness baked,
+   per-seat session reuse ON, .agent-org transcripts committed
+
+
+** PROGRESS WO-21 openbot.run port — agent-team.el, clean-room (Owner 2026-10-31 #hq)
+   SPEC LANDED 2026-10-31: agent-team.el docs/OPENBOT-PORT.org @ 45d4931.
+   - Law: openbot.run source = nightly-labs/openbot, PolyForm Noncommercial
+     1.0.0 — zero commercial rights. Specs are derived from PUBLIC SITE DOCS
+     only (openbot.run pages + README prose). No source reading, no code
+     copying, no names/logos. Feature ideas are not copyrightable; code is.
+     Do not confuse CopilotKit/OpenBot (server product) or MIT "OpenBot"
+     projects with openbot.run.
+   - Port list (full spec: agent-team.el docs/OPENBOT-PORT.org):
+     shared channel with one task owner + delegation + stop/resume/reassign;
+     agent-to-agent messages with replies and managed file transfers;
+     queue pause/resume controls (queue + crash-safe persistence already
+     DONE in agent-org); per-agent context monitor with auto-compaction;
+     provider failover on rate-limit with a chat note; ACP as universal
+     client surface (WO-16 covers it); prompt-driven agent creation with
+     review-before-save (MEMBERS.org profiles).
+   - NOT ported: embedded browser, computer-use driver, mobile apps (the
+     Discord relay IS the mobile surface), Cloudflare accounts.
+   - Lanes: Software Architect glm-5.3 (channel + delegation design),
+     Software Engineer poolside (queue controls + context monitor),
+     Platform/CI Engineer qwen3.8-flash (failover surface), QA+Docs
+     nemotron (docs + license note in README).
+   - Evidence: ERT per feature; README carries a clean-room provenance note.
+
+** TODO WO-22 Emacs-local bridge — admin apps drive agent-team in the user's Emacs (respec 2026-10-31 19:31 #hq)
+   :PROPERTIES:
+   :EFFORT: 2:00
+   :OWNER: poolside (code); design review glm-5.3
+   :END:
+   - Purpose (Owner 19:31 #hq): the admin app VIEWs and performs SIMPLE
+     agent-team tasks by leveraging the user's OWN Emacs installation
+     running agent-team.el — the bridge lives INSIDE Emacs, not server-side.
+   - Scope: an Elisp HTTP surface (loopback-only bind, bearer token, first-
+     run consent) inside the running Emacs: GET /status + /tasks (boards
+     parsed from TODOS.org/CONTROL.org), POST /dispatch (queue a simple task
+     to a seat via the existing prompt-queue machinery), GET /transcripts.
+     The panel connects to the user's machine (localhost or a user-opted
+     tunnel). Simple tasks only; heavy work stays in the seats.
+   - Purity law holds: admin auth/RBAC stays in the panel; the bridge is a
+     general local control surface, no admin-specific code in-tree.
+   - Design ref: agent-team.el docs/INTEGRATION-ADMINEVERYWHERE.org (v2).
+   - Evidence: ERT first + curl smoke against a live Emacs.
+** TODO WO-23 antling provider entry — agent-org-providers.el + drift test
+   :PROPERTIES:
+   :EFFORT: 1:00
+   :OWNER: qwen3.8-flash (Platform/CI Engineer)
+   :END:
+   Owner 2026-10-31 19:31 #hq: Ant Ling free models via API. Add the
+   antling provider (https://api.ant-ling.com/v1, ANTLING_API_KEY on
+   file in the vault) to agent-org-providers.el + tests/ provider drift
+   test (WO-16 discipline, one provider per segment). Ids in scope:
+   Ling-3.1-flash · Ring-2.6-1T · Ling-3.0-tiny (interned 19/19) with
+   Ling-3.0-flash · Ling-2.6-1T as bench; Ling-2.6-flash stays INTERN.
+   Evidence: drift test green + one live handshake logged in WO-18.
+
+** TODO WO-24 ELisp API lane first real landing — Ling-3.1-flash writes
+   :PROPERTIES:
+   :EFFORT: 1:00
+   :OWNER: antling/Ling-3.1-flash@opencode (Port pair); review antling/Ring-2.6-1T@opencode
+   :END:
+   Route ONE real board item (smallest open WO step) through the new
+   antling lane end-to-end: dispatch -> antling/Ling-3.1-flash@opencode -> code
+   lands -> ERT green -> Ring-2.6-1T second review (author≠reviewer
+   law). Proves the fuel fix the BLOCKED seats need (qoder + zai failed
+   tonight; zai 429 confirmed by the Lead baseline probe 19:5xZ).
+   Evidence: merged segment + transcript in .agent-org/.
+
+** TODO WO-25 CB credential consumption — vault -> seats (Owner 00:08 #hq)
+   :PROPERTIES:
+   :EFFORT: 0:50
+   :OWNER: qwen3.8-flash (Platform/CI Engineer)
+   :END:
+   Owner: "CB cred. is in vault, stupid!" — CODEBUDDY_AUTH_TOKEN is
+   sealed (1451 B). Wire the consumption path (env law: token never
+   logged, never written to files) so deepseek-v4.1-flash@codebuddy
+   answers on turn; every "no codebuddy credential" BLOCKED reason is
+   VOID. Evidence: one live codebuddy handshake logged in WO-18.
+
+** TODO WO-26 antling pairs ride the ci kit — zero installs (Owner 00:42)
+   :PROPERTIES:
+   :EFFORT: 0:40
+   :OWNER: qwen3.8-flash (Platform/CI Engineer)
+   :END:
+   Owner 00:42 #hq: "Why did you install opencode, stupid? You are
+   supposed to use agent-team-ci!!" RETRACTED: the ad-hoc sandbox
+   opencode install behind the 00:2x pair proof (its scratch artifacts
+   are gone with the recycle) — that run is no longer seat evidence —
+   and this WO's original npm-opencode-ai body bake. The kit ALREADY
+   ships the OpenCode body preinstalled (ci body-opencode; 2026-10-20
+   law: agents preinstalled, never installed per run). Scope now: kit
+   docker/harness/opencode.json gains the antling provider block
+   (ANTLING_API_KEY env-injected per run, never baked — kit law); team
+   repos bump the ci/ submodule pointer; the pair re-proof runs as a
+   NORMAL kit CI turn per pair on the preinstalled body. Evidence: one
+   green kit CI turn per pair (Ling-3.1-flash, Ring-2.6-1T),
+   transcripts in the team repos.
+
+** TODO WO-27 ELisp battery on the Zen free pool — capability before hire
+   :PROPERTIES:
+   :EFFORT: 1:30
+   :OWNER: qwen3.8-flash (Platform/CI Engineer)
+   :END:
+   Owner 00:52 #hq: "opencode also has a lot of free models. Consider
+   them." llmfisher census 2026-11-01: 7 live Zen ids; kit zen block
+   corrected (jev-1.13-free dropped — /v1/systemone is a decision API,
+   not a chat route). Client-only tier rides the kit's preinstalled
+   opencode body. Battery candidates (ci docs/INTERN-ELISP.org, 15/19
+   bar): beam-free · deepseek-v4.1-flash-free · mimo-v2.6-flash-free ·
+   flint-40b-free; nemotron-3.5-super-vl-free optional 5th (vision QA).
+   glm-5.3-flash-free needs NO battery (Lead family backup lane when
+   zai 429s); nemotron-3.5-lightning-free = QA/Docs lane, no OpenRouter
+   cap. Evidence: scorecards appended to CANDIDATES.org; hires only at
+   the bar (capability law, Owner 00:08).
+
 * Org cheat sheet
-  - PROGRESS + CLOCK start; notes in :LOGBOOK:
+  - ONGOING + CLOCK start; notes in :LOGBOOK:
   - BLOCKED + reason; :OWN: = owner ruling
   - REVIEW + completion note (invalid without)
   - BLOCKED never terminal; only the EM flips DONE
-** TODO WO-1 cross-agent sessions — Qoder <-> Codebuddy (design DONE, code NOT started) — TODOs.org §Cross-agent
-** DONE WO-2 model selection menu — labels + cleaned-id fallback; ERT 432/432 (agent-org.el:1679)
-** TODO WO-3 steer — inject into the live turn — TODOs.org §Steer
-** TODO WO-4 hooks on the response boundary + automation — TODOs.org §Hooks
-** TODO WO-5 permission prompts without blocking — TODOs.org §Permission prompts
-** DONE WO-6 tool-call grouping — consecutive same-title/status fold w/ count; ERT 432/432 (agent-org-buffer.el:4932)
-** TODO WO-7 input history ring — TODOs.org §Input history ring
-** TODO WO-8 fork session — TODOs.org §Fork session
-** DONE WO-9 copy session id command — pre-existing impl verified w/ tests (agent-org.el:1115)
-** TODO WO-10 clock display survives stale org-element cache — TODOs.org §clock display
-** TODO WO-11 separate interactive response-clocking commands — TODOs.org §Separate interactive
-** TODO WO-12 idle time shown while streaming — TODOs.org §Idle time
-** TODO WO-13 clock seconds fix (designed, not written) — TODOs.org §Clock seconds
-** TODO WO-14 "later" porting bucket — TODOs.org §Later
-** TODO WO-15 tracker: everything else still open — TODOs.org §Everything else

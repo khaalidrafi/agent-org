@@ -35,6 +35,7 @@ concurrency:
 
 permissions:
   contents: write
+  packages: write
   actions: write   # self-chain: finalize re-dispatches the next turn
   # NO `workflows: write` — GitHub rejects the KEY at workflow-creation
   # time (agent-team.el runs 39455051426 / 39455277702 evidence; the
@@ -50,6 +51,8 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
+        with:
+          submodules: recursive
 
       - name: Install Emacs
         run: sudo apt-get update -qq && sudo apt-get install -y -qq emacs-nox
@@ -71,6 +74,10 @@ jobs:
     env:
       QODER_PERSONAL_ACCESS_TOKEN: ${{ secrets.QODER_PERSONAL_ACCESS_TOKEN }}
       ZAI_API_KEY: ${{ secrets.ZAI_API_KEY }}           # fallback brain
+      GH_TOKEN: ${{ secrets.GH_PAT }}   # Copilot CLI auth (fine-grained PAT,
+      # live-verified 2026-10-27); ask-first body, env-injected, never baked
+      CURSOR_API_KEY: ${{ secrets.CURSOR_API_KEY }}   # Cursor CLI body (Owner key,
+      # exchanged + live-verified 2026-10-28); ask-first body, never baked
       GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
       OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
       CODEBUDDY_AUTH_TOKEN: ${{ secrets.CODEBUDDY_AUTH_TOKEN }}
@@ -78,15 +85,16 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          submodules: recursive
 
       - name: Read control file (kill switch / objective / turn)
         id: control
         run: |
-          CTL=agent-team/TEAM-CONTROL.org
+          CTL=agent-team/CONTROL.org
           KILL=$(grep -oP '^\#\+KILL-SWITCH:\s*\K\w+' "$CTL" | head -1)
           OBJSTATE=$(grep -oP '^\#\+OBJECTIVE-STATE:\s*\K\w+' "$CTL" | head -1)
           OBJECTIVE=$(grep -oP '^\#\+OBJECTIVE:\s*\K.*' "$CTL" | head -1)
-          TURN=$(grep -oP '^\#\+TURN:\s*\K.*' "$CTL" | head -1 | xargs)
+          TURN=$(curl -sf -H "Authorization: Bearer ${{ github.token }}" "https://api.github.com/repos/${{ github.repository }}/actions/variables/CHAIN_TURN" | jq -r '.value' 2>/dev/null || true); [ -n "$TURN" ] || TURN=$(grep -oP '^\#\+TURN:\s*\K.*' "$CTL" | head -1 | xargs)
           echo "kill=${KILL:-OFF} objstate=${OBJSTATE:-OPEN} turn='${TURN}'"
           echo "base_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
           if [ "${KILL:-OFF}" = "ON" ]; then
@@ -119,18 +127,45 @@ jobs:
           case "$MODE" in
             killed)       MSG="TEAM STOPPED BY KILL SWITCH — no turns run until #+KILL-SWITCH: OFF" ;;
             complete)     MSG="OBJECTIVE COMPLETE — team standing down (set #+OBJECTIVE-STATE: OPEN with a new objective to restart)" ;;
-            no-objective) MSG="NO OBJECTIVE SET — write one line into #+OBJECTIVE in agent-team/TEAM-CONTROL.org" ;;
+            no-objective) MSG="NO OBJECTIVE SET — write one line into #+OBJECTIVE in agent-team/CONTROL.org" ;;
           esac
           echo "$MSG" >> "$SUMMARY"
 
-      - name: Build harness image (preinstalled agents — cached, no installs)
+      - name: Log in to GHCR (prebuilt image reuse)
         if: steps.control.outputs.mode == 'work'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      - name: Build harness image (MODULAR — only this run's agent bodies)
+        if: steps.control.outputs.mode == 'work'
+        env:
+          SEAT: ${{ steps.control.outputs.seat }}
         run: |
+          # Owner order 2026-10-30 #hq: "on each CI run, only agents needed
+          # by that run can be built/used." Seat map mirrors the implementer
+          # chains: qoder first, goose acting lane, codebuddy fallback.
+          # Unknown seat -> empty list -> harness_run_build.sh fails safe to
+          # the FULL harness build. The kit union lands on
+          # agent-org-base:local (what docker/harness/Dockerfile FROMs);
+          # the thin repo layer (emacs + acp) stays unchanged.
+          case "$SEAT" in
+            implementer*) BODIES="qoder goose codebuddy" ;;
+            *)            BODIES="" ;;
+          esac
+          bash ci/bin/harness_run_build.sh \
+            -b agent-org-kit-base:local \
+            -o agent-org-base:local \
+            -r ghcr.io/khaalidrafi/agent-org-harness \
+            -- $BODIES
           docker buildx build --load \
             --cache-from type=gha \
             --cache-to type=gha,mode=max \
-            -t agent-harness:local \
-            docker/harness
+            -f docker/harness/Dockerfile \
+            -t agent-org-harness:local \
+            .
 
       - name: Prepare git identity
         if: steps.control.outputs.mode == 'work'
@@ -141,7 +176,7 @@ jobs:
             "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git"
 
       # OWNER LOCK (Owner order 17:47Z): only the Owner's chat is ingested
-      # VERBATIM into TEAM-CHAT.org before the segment; others dropped.
+      # VERBATIM into CHAT.org before the segment; others dropped.
       - name: Telegram bridge — ingest Owner replies into the team chat (owner-locked)
         id: ingest
         env:
@@ -154,7 +189,7 @@ jobs:
           git config user.email "agent-team-ci@users.noreply.github.com"
           git remote set-url --push origin \
             "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git"
-          CHAT=agent-team/TEAM-CHAT.org
+          CHAT=agent-team/CHAT.org
           UPD=$(curl -sS --max-time 20 \
             "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/getUpdates?allowed_updates=%5B%22message%22%5D&limit=20") || UPD=""
           echo "$UPD" | jq -e '.ok == true' >/dev/null 2>&1 || { echo "telegram: API error or empty — skip"; exit 0; }
@@ -237,7 +272,7 @@ jobs:
         timeout-minutes: 22
         run: |
           SEAT="${{ steps.control.outputs.seat }}"
-          OBJECTIVE=$(grep -oP '^\#\+OBJECTIVE:\s*\K.*' agent-team/TEAM-CONTROL.org | head -1)
+          OBJECTIVE=$(grep -oP '^\#\+OBJECTIVE:\s*\K.*' agent-team/CONTROL.org | head -1)
           BOARD=agent-team/TODOS.org
           SUMMARY="$GITHUB_STEP_SUMMARY"
           TOP=$(grep -E '^\*+ (TODO|ONGOING|PENDING|WAIT)' "$BOARD" | head -8 | sed 's/^\*\** //' || true)
@@ -246,7 +281,7 @@ jobs:
           echo "TURN_BRANCH=$BRANCH" >> "$GITHUB_ENV"
 
           BRIEF="You are the on-turn member of the agent-org Agent Team, seat ${SEAT}.
-          TEAM OBJECTIVE (from agent-team/TEAM-CONTROL.org): ${OBJECTIVE}
+          TEAM OBJECTIVE (from agent-team/CONTROL.org): ${OBJECTIVE}
           Board: agent-team/TODOS.org (rotation pointer).
           THE SPEC: TODOs.org at repo root — every '** TODO' item is a full
           port spec (agent-shell mechanism -> agent-org design), with the
@@ -255,7 +290,7 @@ jobs:
           Roster: agent-team/MEMBERS.org. Manual: AGENTS.md +
           CONVENTIONS.md (rendering rules + measurements — they outrank
           taste). Code: agent-org*.el at repo root; tests in tests/.
-          PEER MESH — ONE CHAT BUFFER: agent-team/TEAM-CHAT.org. Append ONE
+          PEER MESH — ONE CHAT BUFFER: agent-team/CHAT.org. Append ONE
           message AT EOF in this EXACT format (FORMAT LAW):
           * MSG ${SEAT} -> @<to|all> :<kind>:      :msg:${SEAT}:<to-sans-at>:<kind>:
           :PROPERTIES:
@@ -269,7 +304,7 @@ jobs:
           Telegram-bound message MUST open with FROM:/TO: lines.
           Handles: @implementer @implementer-deepseek @lead @owner @all.
           LAW #10 (Lead-owned files): NEVER edit .github/workflows/*,
-          agent-team/TEAM-CONTROL.org, or .gitattributes — cite them in
+          agent-team/CONTROL.org, or .gitattributes — cite them in
           chat instead.
           WORK ORDER (Owner 2026-10-21 03:53Z: ALL pending TODOs DONE by
           his morning, Asia/Dhaka). Take the FIRST TODOs.org '** TODO'
@@ -279,7 +314,7 @@ jobs:
           (design DONE, code NOT started); (2) Model selection menu;
           (3) Steer — inject into the live turn.
           WORK ONE SEGMENT (time-boxed, max 3 self-attempts):
-          1. READ THE TEAM CHAT FIRST (agent-team/TEAM-CHAT.org): scan the
+          1. READ THE TEAM CHAT FIRST (agent-team/CHAT.org): scan the
              tail for @${SEAT} pings you have not answered — do the work,
              answer it, or reply BLOCKED with evidence.
           2. Flip your item on TODOs.org to PROGRESS at segment start and
@@ -288,12 +323,16 @@ jobs:
              Follow CONVENTIONS.md rendering rules + measurements exactly.
           4. VERIFY before finishing (the landing gate runs the same):
              rm -f *.elc tests/*.elc
-             emacs -Q --batch --eval \"(add-to-list 'load-path \\\".\\\")\" \
+             emacs -Q --batch -l tests/acp-mock.el --eval \"(add-to-list 'load-path \\\".\\\")\" \
                --eval \"(setq byte-compile-error-on-warn t)\" \
                --eval \"(batch-byte-compile)\" agent-org-buffer.el agent-org.el \
-               agent-org-loader.el agent-org-providers.el agent-org-review-teach.el
+               agent-org-loader.el agent-org-providers.el agent-org-review-teach.el \
+               agent-org-batch.el
              emacs -Q --batch --eval \"(add-to-list 'load-path \\\".\\\")\" \
                --eval \"(load \\\"tests/test-agent-org.el\\\")\" \
+               --eval \"(ert-run-tests-batch-and-exit)\"
+             emacs -Q --batch --eval \"(add-to-list 'load-path \\\".\\\")\" \
+               --eval \"(load \\\"tests/test-agent-org-batch.el\\\")\" \
                --eval \"(ert-run-tests-batch-and-exit)\"
              New feature => new ERT tests in tests/ (mock ACP only, never a
              real package). Red work never lands — finalize re-runs the
@@ -304,8 +343,14 @@ jobs:
           6. Append a :LOGBOOK: note to the TODOs.org item you touched:
              what changed + evidence. When DELIVERED, flip to REVIEW with
              a note (branch, sha, evidence) — NEVER mark DONE (Lead gate).
-          7. Commit everything on this branch with message 'turn(${SEAT}): ...'.
-          8. REPORT: append to agent-team/TEAM-CHAT.org as
+          7. Commit everything on this branch. Write a SUBSTANTIVE
+             subject that says WHAT changed (3+ words), for example
+             'cross-agent sessions: transcript sync check + parser tests
+             (${SEAT})'. NEVER start the subject with 'turn(' or
+             'ci-turn' or 'wip' — ci/bin/commit_msg_guard.sh bans
+             mechanical subjects and finalize UNDOES a merge that
+             carries one (red-commit-msg).
+          8. REPORT: append to agent-team/CHAT.org as
              '${SEAT} -> @lead :report:' (RESULT: DONE | PARTIAL | BLOCKED,
              evidence included).
           9. Never claim the OBJECTIVE complete yourself: a completion
@@ -313,7 +358,7 @@ jobs:
              sets OBJECTIVE-STATE: COMPLETE.
           10. Do NOT push; the chain's finalize auto-merges your branch.
           11. LEAD-OWNED FILES — never edit, only read and cite:
-              .github/workflows/*, agent-team/TEAM-CONTROL.org,
+              .github/workflows/*, agent-team/CONTROL.org,
               .gitattributes, .github/scripts/*.
           Boundaries: no spend; no destructive actions; stay in scope of
           the item you picked.
@@ -340,12 +385,69 @@ jobs:
               cp -a /sessions-restore/. "$HOME/" 2>/dev/null || true
             fi
           fi
+          # DUAL-LAW DELIVERY (INTEGRATION matrix finding, seat report
+          # 2026-10-28): qoder reads its user-level rules from
+          # $HOME/.qoder/AGENTS.md, and the qoder CLI must run with
+          # HOME=/usr/local/lib/qoder-home (kit evidence run 39467719908:
+          # HOME=/home/agent breaks the launcher). Mirror the baked
+          # global law into the HOME qoder actually uses, every turn.
+          if [ -f /home/agent/.qoder/AGENTS.md ]; then
+            mkdir -p /usr/local/lib/qoder-home/.qoder
+            cp /home/agent/.qoder/AGENTS.md /usr/local/lib/qoder-home/.qoder/AGENTS.md \
+              || echo "::warning::qoder global law mirror failed — dual law via repo AGENTS.md only"
+          fi
           # Byte-compile inside the container so the gate is fast + the
           # seat sees the same warnings the landing gate will.
           (cd /workspace && rm -f *.elc tests/*.elc \
             && emacs -Q --batch --eval "(add-to-list 'load-path \".\")" \
                  --eval "(batch-byte-compile)" agent-org-buffer.el \
                  agent-org-loader.el 2>/dev/null || true)
+          # AGENT-ORG BATCH LANE — the PRIMARY send (Owner R-2-77 endgame:
+          # CI sends go THROUGH agent-org; Owner 2026-10-27 #hq: REUSE the
+          # SAME agent-org session per member so context survives turns,
+          # and the auto-generated transcripts are preserved).
+          # Best-effort by contract: exit 42 (or a missing bake) falls
+          # through to the proven direct CLI lanes below — the batch path
+          # only ADDS a working send, it never removes one.
+          SID_DIR=/workspace/.agent-org/sessions
+          SID_FILE="$SID_DIR/${SEAT}.sid"
+          SID=""; [ -s "$SID_FILE" ] && SID="$(cat "$SID_FILE")"
+          mkdir -p "$SID_DIR"
+          printf '%s\n' "$BRIEF" > /tmp/segment-brief.txt
+          BATCH_MODEL=""
+          [ "$SEAT" = "implementer-deepseek" ] && BATCH_MODEL="deepseek-flash"
+          if command -v emacs >/dev/null 2>&1 \
+             && [ -f /workspace/agent-org-batch.el ] \
+             && [ -f /opt/acp-site/acp.el ]; then
+            if env AGENT_ORG_PROVIDER=qoder \
+                   AGENT_ORG_PROVIDER_COMMAND="env HOME=/usr/local/lib/qoder-home qoder --acp" \
+                   AGENT_ORG_MODEL="$BATCH_MODEL" \
+                   AGENT_ORG_PROMPT=/tmp/segment-brief.txt \
+                   AGENT_ORG_OUT=/tmp/.batch-out.txt \
+                   AGENT_ORG_SESSION_ID="$SID" \
+                   AGENT_ORG_SESSION_OUT="$SID_FILE" \
+                   AGENT_ORG_TRANSCRIPT_DIR=/workspace/.agent-org \
+                   AGENT_ORG_LOAD_PATH=/opt/acp-site:/workspace \
+                   AGENT_ORG_TIMEOUT=720 \
+                   emacs --batch -l /workspace/agent-org-batch.el \
+                     --eval '(agent-org-batch-send)' \
+                   > /tmp/.batch-log.txt 2>&1; then
+              echo "TURN_RESULT=agent-org batch OK (lane: qoder ACP through agent-org; session reuse ON, transcripts preserved)"
+              sed -n '1,40p' /tmp/.batch-out.txt
+              BATCH_DONE=1
+            else
+              echo "agent-org batch lane unavailable (exit 42) — falling back to the direct CLI lane"
+              tail -3 /tmp/.batch-log.txt 2>/dev/null || true
+            fi
+          else
+            echo "agent-org batch lane not baked in this image — direct CLI lane"
+          fi
+                    echo "[turn] lanes: qoder=$([ -n "$QODER_PERSONAL_ACCESS_TOKEN" ] && echo set || echo empty) "
+                "zai=$([ -n "$ZAI_API_KEY" ] && echo set || echo empty) "
+"cb=$([ -n "$CODEBUDDY_AUTH_TOKEN" ] && echo set || echo empty) "
+"cb-bin=$(command -v codebuddy || echo MISSING) "
+"goose-bin=$(command -v goose || echo MISSING)"
+if [ "${BATCH_DONE:-0}" != "1" ]; then
           case "$SEAT" in
             implementer | implementer-deepseek)
               QMODEL=""; [ "$SEAT" = "implementer-deepseek" ] && QMODEL="deepseek-flash"
@@ -363,21 +465,34 @@ jobs:
                   echo "TURN_RESULT=qoder run OK (lane: qwen3.8-flash@qoder)"
                 fi
               elif [ -n "$ZAI_API_KEY" ] && command -v goose >/dev/null 2>&1; then
-                env GOOSE_PROVIDER=openai GOOSE_MODEL=glm-4.7-flash \
+                if env GOOSE_PROVIDER=openai GOOSE_MODEL=glm-4.7-flash \
                     OPENAI_API_KEY="$ZAI_API_KEY" \
                     OPENAI_HOST="https://api.z.ai" \
                     OPENAI_BASE_PATH="/api/paas/v4/chat/completions" \
-                    goose run --no-session -t "$BRIEF" \
-                  && echo "TURN_RESULT=goose run OK (acting lane: zai/glm-4.7-flash@goose)" \
-                  || echo "TURN_RESULT=BLOCKED (qoder + zai acting lane both failed)"
+                    goose run --no-session -t "$BRIEF"; then
+                  echo "TURN_RESULT=goose run OK (acting lane: zai/glm-4.7-flash@goose)"
+                elif [ -n "$CODEBUDDY_AUTH_TOKEN" ] && command -v codebuddy >/dev/null 2>&1; then
+                  env CODEBUDDY_AUTH_TOKEN="$CODEBUDDY_AUTH_TOKEN" \
+                      codebuddy -p "$BRIEF" -y --model "${CODEBUDDY_MODEL:-hy3}" \
+                    && echo "TURN_RESULT=codebuddy run OK (fallback lane: ${CODEBUDDY_MODEL:-hy3}@codebuddy — CB free tier hy* (Owner 2026-11-03 #hq))" \
+                    || echo "TURN_RESULT=BLOCKED (qoder + zai + codebuddy lanes all failed)"
+                else
+                  echo "TURN_RESULT=BLOCKED (qoder + zai failed; codebuddy lane down — cred ok/binary was missing pre-kit-6c7b414)"
+                fi
+              elif [ -n "$CODEBUDDY_AUTH_TOKEN" ] && command -v codebuddy >/dev/null 2>&1; then
+                env CODEBUDDY_AUTH_TOKEN="$CODEBUDDY_AUTH_TOKEN" \
+                    codebuddy -p "$BRIEF" -y --model "${CODEBUDDY_MODEL:-hy3}" \
+                  && echo "TURN_RESULT=codebuddy run OK (fallback lane: ${CODEBUDDY_MODEL:-hy3}@codebuddy — CB free tier hy* (Owner 2026-11-03 #hq))" \
+                  || echo "TURN_RESULT=BLOCKED (qoder + codebuddy lanes failed, no zai key)"
               else
-                echo "TURN_RESULT=BLOCKED (qoder failed and no ZAI fallback — check harness/lane)"
+                echo "TURN_RESULT=BLOCKED (qoder failed and no ZAI/codebuddy fallback — check harness/lane)"
               fi
               ;;
             *)
               echo "TURN_RESULT=BLOCKED (unknown seat ${SEAT} — rotation case gap)"
               ;;
           esac
+          fi
           SESS="/workspace/.turn-sessions.tgz"
           rm -f "$SESS"
           tar czf "$SESS" -C / \
@@ -393,7 +508,8 @@ jobs:
             -v "$PWD/.sessions-restore":/sessions-restore:ro \
             -e SEAT="${SEAT}" -e BRIEF="${BRIEF}" \
             -e QODER_PERSONAL_ACCESS_TOKEN -e ZAI_API_KEY \
-            agent-harness:local bash /workspace/.turn-inside.sh \
+            -e GH_TOKEN -e CURSOR_API_KEY -e CODEBUDDY_AUTH_TOKEN \
+            agent-org-harness:local bash /workspace/.turn-inside.sh \
             > /tmp/.turn-out.txt 2>&1; then
             echo "container verdict captured"
           else
@@ -411,12 +527,57 @@ jobs:
           sed -n '1,80p' /tmp/.turn-out.txt || true
 
           TURN_RESULT=$(sed 's/^TURN_RESULT=//' "$PWD/.turn-result.txt" | tail -1)
+          # OWNER LAW 2026-10-29 #hq: changes made by agents on CI are
+          # committed by THAT AGENT's author, never by the CI model. The
+          # lane that actually ran is embedded in TURN_RESULT ("lane:
+          # <agent-id>...") — resolve it once; the host commit below uses
+          # it as the git AUTHOR (committer stays the CI machine).
+          TURN_AGENT=$(printf '%s' "$TURN_RESULT" | sed -nE 's/.*lane: ([A-Za-z0-9._/-]+@[A-Za-z0-9._-]+).*/\1/p' | tail -1)
           # HOST-SIDE COMMIT: the seat's sandbox may deny git — the host
           # commits the workspace diff so work ALWAYS reaches the branch.
           if ! git diff --quiet || ! git diff --cached --quiet; then
             git add -A
-            git commit -m "turn(${SEAT}): segment work — host-committed" \
-              -m "result: ${TURN_RESULT}" || echo "::notice::workspace commit failed"
+            if [ -n "${TURN_AGENT:-}" ]; then
+              # OWNER CORRECTION 2026-10-30 #hq + AGENTS.md format: author =
+              # MODEL <MODEL@PROVIDER> — the model NAME (older compliant
+              # commits: Qwen3.8-Flash <qwen3.8-flash@qoder.com>,
+              # GLM-5.3 <glm-5.3@z.ai>, DeepSeek V4.1 Flash <...@codebuddy.com>),
+              # never the raw lane string, never "unknown". Lane -> model id
+              # (strip runner prefix, take the pre-@ part); canonical map
+              # first, literal MODEL@PROVIDER fallback. Subject unified to
+              # the kit guard's reserved turn(<seat>) prefix so rule 3
+              # enforces authorship here too.
+              LANE=$(printf '%s' "$TURN_AGENT" | sed -E 's#^[A-Za-z0-9._-]+/##')
+              MODEL_ID=${LANE%%@*}
+              PROVIDER_PREFIX=$(printf '%s' "$TURN_AGENT" | sed -nE 's#^([A-Za-z0-9._-]+)/.*#\1#p')
+              MODEL_PROVIDER=${PROVIDER_PREFIX:-${LANE#*@}}
+              case "$MODEL_ID" in
+                qwen3.8-flash)       TURN_AUTHOR="Qwen3.8-Flash <qwen3.8-flash@qoder.com>" ;;
+                glm-5.3)             TURN_AUTHOR="GLM-5.3 <glm-5.3@z.ai>" ;;
+                glm-5.3-flash)       TURN_AUTHOR="GLM-5.3-Flash <glm-5.3-flash@z.ai>" ;;
+                glm-4.7-flash)       TURN_AUTHOR="GLM-4.7-Flash <glm-4.7-flash@z.ai>" ;;
+                glm-5.3-flash-free)  TURN_AUTHOR="glm-5.3-flash-free <glm-5.3-flash-free@opencode>" ;;
+                deepseek-v4.1-flash) TURN_AUTHOR="DeepSeek V4.1 Flash <deepseek-v4.1-flash@codebuddy.com>" ;;
+                hy3)                 TURN_AUTHOR="Hy3 <hy3@codebuddy.com>" ;;
+                hy4-preview)         TURN_AUTHOR="Hy4-Preview <hy4-preview@codebuddy.com>" ;;
+                kimi-k2.6)           TURN_AUTHOR="Kimi K2.6 <kimi-k2.6@kimi.ai>" ;;
+                qwen3.8-max)         TURN_AUTHOR="Qwen3.8-Max <qwen3.8-max@qwen.ai>" ;;
+                minimax-m3.1-flash)  TURN_AUTHOR="MiniMax-M3.1-Flash <minimax-m3.1-flash@openrouter.ai>" ;;
+                *)                   TURN_AUTHOR="$MODEL_ID <$MODEL_ID@$MODEL_PROVIDER>" ;;
+              esac
+              GIT_AUTHOR_NAME="${TURN_AUTHOR%% <*}" \
+              GIT_AUTHOR_EMAIL="$(printf '%s' "$TURN_AUTHOR" | sed -nE 's/.*<([^@]+@[^>]+)>.*/\1/p')" \
+                git commit -m "turn(${SEAT}): segment work — host-committed" \
+                -m "result: ${TURN_RESULT}" \
+                -m "Co-authored-by: z.ai-agent <z.ai-agent@z.ai>" \
+                -m "Co-authored-by: Khalid Rafi <khaalidrafi@gmail.com>" || echo "::notice::workspace commit failed"
+            else
+              echo "::error::host-commit without a resolvable lane — fell back to CI author; fix the lane string (law: MODEL <MODEL@PROVIDER>)"
+              git commit -m "turn(${SEAT}): segment work — host-committed" \
+                -m "result: ${TURN_RESULT}" \
+                -m "Co-authored-by: z.ai-agent <z.ai-agent@z.ai>" \
+                -m "Co-authored-by: Khalid Rafi <khaalidrafi@gmail.com>" || echo "::notice::workspace commit failed"
+            fi
           else
             echo "workspace clean — no host commit needed"
           fi
@@ -427,6 +588,7 @@ jobs:
           echo "branch: ${BRANCH}" >> "$SUMMARY"
           echo "result: ${TURN_RESULT}" >> "$SUMMARY"
           echo "TURN_SEAT=$SEAT" >> "$GITHUB_ENV"
+          echo "TURN_AGENT=${TURN_AGENT:-}" >> "$GITHUB_ENV"
           rm -f "$PWD/.turn-inside.sh" "$PWD/.turn-result.txt" /tmp/.turn-out.txt /tmp/.turn-result.tmp
 
       - name: Persist session files (scrub -> artifact)
@@ -466,34 +628,43 @@ jobs:
         if: always() && steps.control.outputs.mode == 'work'
         run: |
           bash .github/scripts/secret-guard.sh branch origin/ai/quickstart
+          # TRANSCRIPT PRESERVATION (Owner order 2026-10-27 #hq): the
+          # auto-generated agent-org transcripts + the per-seat session
+          # ids are part of the team's record — land them on the work
+          # branch (the secret guard above already scanned them).
+          if [ -n "${TURN_BRANCH:-}" ] \
+             && [ -n "$(git status --porcelain .agent-org 2>/dev/null)" ]; then
+            git add .agent-org
+            git commit -m "transcripts: preserve agent-org session transcripts and seat session ids" \
+              -m "Co-authored-by: z.ai-agent <z.ai-agent@z.ai>" \
+              -m "Co-authored-by: Khalid Rafi <khaalidrafi@gmail.com>" \
+              || echo "::notice::transcripts already committed by the seat"
+          fi
           git fetch origin ai/quickstart || true
           git rebase origin/ai/quickstart "${TURN_BRANCH:-ai/turn-orphan}" 2>/dev/null \
             || { git rebase --abort 2>/dev/null || true; echo "::warning::branch rebase skipped"; }
           git push origin "${TURN_BRANCH:-ai/turn-orphan}" || echo "::notice::no work branch to push"
           echo "branch=${TURN_BRANCH:-}" >> "$GITHUB_OUTPUT"
-          CTL=agent-team/TEAM-CONTROL.org
+          CTL=agent-team/CONTROL.org
           case "${{ steps.control.outputs.seat }}" in
-            implementer-deepseek) NEXT="deepseek-flash@qoder (Implementer)" ;;
-            implementer)          NEXT="deepseek-flash@qoder (Implementer)" ;;
+            implementer-deepseek) NEXT="qwen3.8-flash@qoder (Implementer)" ;;
+            implementer)          NEXT="qwen3.8-flash@qoder (Implementer)" ;;
             *)                    NEXT="qwen3.8-flash@qoder (Implementer)" ;;
           esac
-          git checkout -f ai/quickstart
-          git fetch origin ai/quickstart
-          git reset --hard origin/ai/quickstart
-          sed -i "s|^\#+TURN:.*|\#+TURN: ${NEXT}|" "$CTL"
-          git add "$CTL"
-          git commit -m "ci-turn: ${TURN_SEAT:-unknown} done — next turn ${NEXT}" \
-            -m "result: ${TURN_RESULT:-unknown}" || echo "::notice::nothing to commit"
-          CPUSH=no
-          for i in 1 2 3; do
-            if git push origin "ai/quickstart"; then CPUSH=yes; break; fi
-            git fetch origin ai/quickstart && git reset --hard origin/ai/quickstart
-            sed -i "s|^\#+TURN:.*|\#+TURN: ${NEXT}|" "$CTL"
-            git add "$CTL"
-            git commit -m "ci-turn: ${TURN_SEAT:-unknown} done — next turn ${NEXT}" \
-              -m "result: ${TURN_RESULT:-unknown}" || true
-          done
-          [ "$CPUSH" = "yes" ] || echo "::warning::control push failed after 3 attempts"
+          # TURN rotation lives in the CHAIN_TURN variable — no commit
+          # (Owner 2026-11-13 #hq: bookkeeping commits are forbidden).
+          set_var() {
+            curl -sf -X PATCH -H "Authorization: Bearer ${{ github.token }}" \
+              -H "Content-Type: application/json" \
+              "https://api.github.com/repos/${{ github.repository }}/actions/variables/$1" \
+              -d "{\"value\":\"$2\"}" >/dev/null \
+              || curl -sf -X POST -H "Authorization: Bearer ${{ github.token }}" \
+              -H "Content-Type: application/json" \
+              "https://api.github.com/repos/${{ github.repository }}/actions/variables" \
+              -d "{\"name\":\"$1\",\"value\":\"$2\"}" >/dev/null \
+              || echo "::warning::variable $1 write failed"
+          }
+          set_var CHAIN_TURN "${NEXT}"
 
   finalize:
     if: always() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
@@ -505,6 +676,7 @@ jobs:
         with:
           fetch-depth: 0
           ref: ai/quickstart
+          submodules: recursive
 
       - name: Auto-merge the turn branch (peer mail propagation)
         id: merge
@@ -546,6 +718,11 @@ jobs:
               continue
             fi
             if bash .github/scripts/gate.sh; then
+              bash ci/bin/commit_msg_guard.sh "${{ needs.turn.outputs.base_sha }}..HEAD" \
+                || { git reset --hard origin/ai/quickstart
+                     RESULT=red-commit-msg
+                     echo "commit-msg guard red — merge undone, branch kept for the Lead"
+                     break; }
               bash .github/scripts/secret-guard.sh staged
               if git push origin "ai/quickstart"; then RESULT=green; break; fi
               RESULT=push-retry
@@ -569,24 +746,56 @@ jobs:
 
       - name: Stall accounting + dispatch the next run (self-chain)
         run: |
-          CTL=agent-team/TEAM-CONTROL.org
+          CTL=agent-team/CONTROL.org
           RESULT="${{ needs.turn.outputs.seg_result }}"
           OUTCOME="${{ steps.merge.outputs.outcome }}"
           GATE="${{ steps.gate.outputs.gate }}"
-          STALL=$(grep -oP '^\#\+STALL-COUNT:\s*\K\d+' "$CTL" | head -1); STALL=${STALL:-0}
+          if [ -z "$RESULT" ]; then
+            if [ "${{ needs.test.result }}" = "failure" ]; then
+              echo "CHAIN_DECISION=tests-red-halt" >> "$GITHUB_ENV"
+              echo "CHAIN_STALL=$STALL" >> "$GITHUB_ENV"
+              exit 0
+            fi
+            echo "chain idle (no segment ran — killed/complete/no-objective): no accounting, no commit"
+            KILL=$(grep -oP '^\#\+KILL-SWITCH:\s*\K\w+' "$CTL" | head -1)
+            OBJSTATE=$(grep -oP '^\#\+OBJECTIVE-STATE:\s*\K\w+' "$CTL" | head -1)
+            case "${KILL:-OFF}:${OBJSTATE:-OPEN}" in
+              ON:*) DECISION="kill-switch" ;;
+              *:COMPLETE) DECISION="objective-complete" ;;
+              *) DECISION="idle" ;;
+            esac
+            echo "CHAIN_DECISION=$DECISION" >> "$GITHUB_ENV"
+            echo "CHAIN_STALL=$STALL" >> "$GITHUB_ENV"
+            exit 0
+          fi
+          STALL=$(curl -sf -H "Authorization: Bearer ${{ github.token }}" "https://api.github.com/repos/${{ github.repository }}/actions/variables/CHAIN_STALL" | jq -r '.value' 2>/dev/null || true); [ -n "$STALL" ] || STALL=$(grep -oP '^\#\+STALL-COUNT:\s*\K\d+' "$CTL" | head -1); STALL=${STALL:-0}
+          VARSTALL=$(curl -sfS -H "Authorization: Bearer ${{ github.token }}" \
+            "https://api.github.com/repos/${{ github.repository }}/actions/variables/CHAIN_STALL" \
+            | jq -r '.value // empty' 2>/dev/null || true)
+          case "${VARSTALL:-}" in ''|*[!0-9]*) VARSTALL=$STALL ;; esac
           PROGRESS=no
           if [ "$OUTCOME" = "merged" ] && [ "$GATE" = "green" ]; then PROGRESS=yes; fi
           case "$RESULT" in *BLOCKED*) PROGRESS=no ;; esac
-          if [ "$PROGRESS" = "yes" ]; then NEW=0; else NEW=$((STALL+1)); fi
-          if [ "$NEW" != "$STALL" ]; then
-            git fetch origin ai/quickstart
-            git reset --hard origin/ai/quickstart
-            sed -i "s|^\#+STALL-COUNT:.*|\#+STALL-COUNT: ${NEW}|" "$CTL"
-            git add "$CTL"
-            git commit -m "ci-chain: stall=${NEW} (segment ${OUTCOME}, result ${RESULT:-none})" \
-              || echo "::notice::stall commit empty"
-            git push origin "ai/quickstart" || echo "::warning::stall push failed"
-          fi
+          if [ "$PROGRESS" = "yes" ]; then NEW=0; else NEW=$((VARSTALL+1)); fi
+          # SPAM LAW (Owner 2026-11-03 04:27 #hq): true count lives in the
+          # CHAIN_STALL Actions variable — no commit per bump. CONTROL.org is
+          # written ONLY on a progress reset or every 10th blocked bump;
+          # subject short, detail in the body.
+          curl -sfS -o /dev/null -X PATCH \
+            -H "Authorization: Bearer ${{ github.token }}" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${{ github.repository }}/actions/variables/CHAIN_STALL" \
+            -d "{\"value\":\"${NEW}\"}" \
+          || curl -sfS -o /dev/null -X POST \
+            -H "Authorization: Bearer ${{ github.token }}" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${{ github.repository }}/actions/variables/CHAIN_STALL" \
+            -d "{\"name\":\"CHAIN_STALL\",\"value\":\"${NEW}\"}" \
+          || echo "::warning::CHAIN_STALL variable write failed (milestone commits still apply)"
+          RLBL=none
+          case "$RESULT" in *BLOCKED*) RLBL=blocked ;; *OK*) RLBL=ok ;; esac
+          # Stall lives ONLY in the CHAIN_STALL variable now
+          # (Owner 2026-11-13 #hq: milestone commits are also spam).
           KILL=$(grep -oP '^\#\+KILL-SWITCH:\s*\K\w+' "$CTL" | head -1)
           OBJSTATE=$(grep -oP '^\#\+OBJECTIVE-STATE:\s*\K\w+' "$CTL" | head -1)
           OBJECTIVE=$(grep -oP '^\#\+OBJECTIVE:\s*\K.*' "$CTL" | head -1)
@@ -600,6 +809,15 @@ jobs:
           if [ "$NEW" -ge 4 ] && [ "$DECISION" = "dispatch" ]; then
             DECISION="backoff-dispatch"
           fi
+          VH=$(printf '%s' "$RESULT" | sha256sum | cut -c1-12)
+          LASTV=$(curl -sf -H "Authorization: Bearer ${{ github.token }}" "https://api.github.com/repos/${{ github.repository }}/actions/variables/CHAIN_LAST_VERDICT" | jq -r '.value' 2>/dev/null || true); [ -n "$LASTV" ] || LASTV=$(grep -oP '^\#\+LAST-VERDICT:\s*\K.*' "$CTL" | head -1)
+          case "$RESULT" in
+            *BLOCKED*)
+              if [ -n "$LASTV" ] && [ "$VH" = "$LASTV" ]; then
+                DECISION="blocked-hold"
+                echo "blocked-hold: identical verdict ${VH} already recorded — no re-dispatch (hourly net re-kicks; spam law)"
+              fi ;;
+          esac
           echo "CHAIN_DECISION=$DECISION" >> "$GITHUB_ENV"
           echo "CHAIN_STALL=$NEW" >> "$GITHUB_ENV"
           DISPATCH_CODE="n/a"
@@ -640,8 +858,8 @@ jobs:
           CHAT="${TELEGRAM_OWNER_ID:-${TG_LEARNED_CHAT}}"
           [ -n "$TELEGRAM_BOT_TOKEN" ] && [ -n "$CHAT" ] || { echo "telegram mirror: silent (no token or chat id yet)"; exit 0; }
           VH=$(printf '%s' "$SEG" | sha256sum | cut -c1-12)
-          CTL=agent-team/TEAM-CONTROL.org
-          LAST=$(grep -oP '^\#\+LAST-VERDICT:\s*\K.*' "$CTL" | head -1)
+          CTL=agent-team/CONTROL.org
+          LAST=$(curl -sf -H "Authorization: Bearer ${{ github.token }}" "https://api.github.com/repos/${{ github.repository }}/actions/variables/CHAIN_LAST_VERDICT" | jq -r '.value' 2>/dev/null || true); [ -n "$LAST" ] || LAST=$(grep -oP '^\#\+LAST-VERDICT:\s*\K.*' "$CTL" | head -1)
           if [ "$LAST" = "$VH" ]; then
             echo "telegram mirror: identical verdict ${VH} already mirrored — silent (dedupe law)"
             exit 0
@@ -659,20 +877,22 @@ jobs:
             --data-urlencode "text=${TXT}") || CODE="curl-failed"
           echo "telegram mirror: HTTP ${CODE}"
           if [ "$CODE" = "200" ] || [ "$CODE" = "curl-failed" ]; then :; fi
-          git config user.name "agent-team-ci"
-          git config user.email "agent-team-ci@users.noreply.github.com"
-          git remote set-url --push origin \
-            "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git"
-          git fetch origin ai/quickstart && git reset --hard origin/ai/quickstart
-          sed -i "s|^\#+LAST-VERDICT:.*|\#+LAST-VERDICT: ${VH}|" "$CTL"
-          git add "$CTL"
-          git commit -m "ci-chain: verdict ${VH} mirrored" || exit 0
-          for i in 1 2 3; do git push origin "ai/quickstart" && break; git fetch origin ai/quickstart && git reset --hard origin/ai/quickstart; sed -i "s|^\#+LAST-VERDICT:.*|\#+LAST-VERDICT: ${VH}|" "$CTL"; git add "$CTL"; git commit -m "ci-chain: verdict ${VH} mirrored" || exit 0; done
+          # Verdict dedupe marker lives in the CHAIN_LAST_VERDICT variable
+          # — no commit (Owner 2026-11-13 #hq: bookkeeping commits forbidden).
+          curl -sf -X PATCH -H "Authorization: Bearer ${{ github.token }}" \
+            -H "Content-Type: application/json" \
+            "https://api.github.com/repos/${{ github.repository }}/actions/variables/CHAIN_LAST_VERDICT" \
+            -d "{\"value\":\"${VH}\"}" >/dev/null \
+            || curl -sf -X POST -H "Authorization: Bearer ${{ github.token }}" \
+            -H "Content-Type: application/json" \
+            "https://api.github.com/repos/${{ github.repository }}/actions/variables" \
+            -d "{\"name\":\"CHAIN_LAST_VERDICT\",\"value\":\"${VH}\"}" >/dev/null \
+            || echo "::warning::CHAIN_LAST_VERDICT write failed"
 
       # Owner order 2026-10-21 03:53Z: per-project channels. This repo's
       # channel = the agent-org Discord channel (secret
       # DISCORD_WEBHOOK_TEAM_AGENTORG, a channel webhook the Owner creates
-      # in one click). Mirrors the chain verdict + every TEAM-CHAT.org
+      # in one click). Mirrors the chain verdict + every CHAT.org
       # message this segment appended. SILENT until the webhook exists.
       - name: Mirror verdict + new GLM chats to Discord (silent without secret)
         env:
@@ -697,7 +917,7 @@ jobs:
           post "$(printf '%s\nTO: @team (discord, agent-org channel)\n\n[agent-org] segment done\nbranch: %s\nresult: %s\ndecision: %s\nstall: %s' \
             "$FROM" "${TURN_BRANCH:-?}" "${SEG_RESULT:-?}" "${CHAIN_DECISION:-unknown}" "${CHAIN_STALL:-?}")"
           if [ -n "$BASE_SHA" ] && git cat-file -e "$BASE_SHA" 2>/dev/null; then
-            ADDED=$(git diff "$BASE_SHA" HEAD -- agent-team/TEAM-CHAT.org 2>/dev/null \
+            ADDED=$(git diff "$BASE_SHA" HEAD -- agent-team/CHAT.org 2>/dev/null \
               | grep '^+' | grep -v '^+++' | sed 's/^+//')
             if [ -n "$ADDED" ]; then
               post "$(printf '%s\nTO: @team (discord, agent-org channel)\n--- GLM chat, this segment ---\n%s' "$FROM" "$ADDED")"
