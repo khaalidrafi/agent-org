@@ -2118,15 +2118,22 @@ Currently supports plain text blocks only."
   (list `((type . "text")
           (text . ,text))))
 
-(defcustom agent-org-send-session-context t
-  "Whether each prompt tells the agent which model, session and agent it is.
-An agent asked \"which model are you?\" answers from its own idea of the
-default, which is wrong the moment this client has selected another model
-through `session/set_config_option' — exactly how MiniMax runs over
-OpenCode.  The session id and the harness name have the same problem: all
-three are the client's to know, and a commit trailer, a bug report or a
-config request needs them.
-With nil, agent-org sends only what you typed."
+(defcustom agent-org-send-session-context nil
+  "Whether each prompt carries the <agent-org-context> block of client facts.
+nil is the default (Owner order 2026-12-16: STOP sending
+agent-org-context): agent-org sends only what you typed — the agent
+receives your words unchanged, and the connection facts it used to be
+told (which agent this is, which model, which session id) are yours to
+LOOK UP on demand with `agent-org-session-info' (C-c a I) instead of
+being pushed into every request.  An agent that must know mid-chat asks
+you; a commit trailer or a bug report is written by you, from the info
+command.
+t restores the wire block: every prompt is followed by
+<agent-org-context> — agent, model, session — plus the model-change
+alert that keeps a model switched mid-session (C-c a m) from claiming
+a transcript it did not write.  The block is the client talking about
+the connection, not the person asking, and the delimiters mark it so
+an agent never quotes it as the request."
   :type 'boolean
   :group 'agent-org)
 
@@ -2290,6 +2297,52 @@ question stays the thing that leads.
             (list `((type . "text")
                     (text . ,(agent-org--session-context-text session
                                                              buffer)))))))
+
+;;;; Session info (the facts, on demand)
+
+(defun agent-org--session-info-lines (session buffer)
+  "The connection facts of SESSION as \"LABEL: VALUE\" strings, for display.
+The three facts `agent-org--session-context-text' puts on the wire —
+agent, model, session — in the SAME spelling, because a line a person
+quotes at an agent or pastes into a commit trailer must not differ
+between the block and the info command.  On top of those, three the
+block never needed because the agent never asked: the provider's
+spawn command, the working directory the session runs against, and
+the pinned model when the provider pins one.  A fact the client does
+not know is ABSENT, never \"unknown\" — the context-block law: a
+`model: unknown' line is an agent (or a person) told something false.
+SESSION is the session plist; BUFFER is its chat buffer, whose status
+holds the model facts."
+  (let* ((spec (agent-org--provider-spec (plist-get session :name)))
+         (command (and (plist-get spec :command)
+                       (mapconcat #'identity
+                                  (plist-get spec :command) " ")))
+         (cwd (and (plist-get session :cwd)
+                   (format "%s" (plist-get session :cwd))))
+         (pin (plist-get spec :model)))
+    (seq-remove #'null
+                (append (agent-org--context-facts session buffer)
+                        (list (and command (format "command: %s" command))
+                              (and cwd (format "cwd: %s" cwd))
+                              (and pin (format "pin: %s" pin)))))))
+
+;;;###autoload
+(defun agent-org-session-info ()
+  "Show this chat's connection facts: agent, model, session, command, cwd.
+The data the <agent-org-context> wire block used to push into every
+prompt, retrievable ON DEMAND instead (Owner order 2026-12-16: stop
+sending agent-org-context; make the data retrievable with Emacs
+commands).  Bound to C-c a I in every agent-org chat buffer.  The facts
+absent from the connection are absent from the display — an agent that
+reports no model shows no model line, never `model: unknown'."
+  (interactive)
+  (let ((session (agent-org--session-for-buffer (current-buffer))))
+    (unless session
+      (user-error "Not an agent-org chat buffer"))
+    (let ((lines (agent-org--session-info-lines session (current-buffer))))
+      (with-help-window "*agent-org-session-info*"
+        (dolist (line lines)
+          (princ (concat line "\n")))))))
 
 ;;;; Usage accounting
 

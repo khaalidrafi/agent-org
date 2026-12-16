@@ -316,7 +316,43 @@
   (list :id 'devin
         :name "Devin"
         :command '("devin" "acp")
-        :environment #'agent-org-devin-environment))
+        :environment #'agent-org-devin-environment)
+  ;; Google Antigravity (antigravity.google — the agent IDE's CLI) serves
+  ;; ACP natively as the SUBCOMMAND `agy acp' (the channel installs the
+  ;; binary as `agy'; upstream's own name for it is `antigravity').
+  ;; MEASURED live in-sandbox 2026-12-16, CLI 1.5.29 — the exact payload
+  ;; sensible-packages google-antigravity 1.5.29 packages (GCS
+  ;; cli_linux_x64.tar.gz, the versioned object the manifest resolves
+  ;; to).  `initialize' answered protocolVersion 1 with agentInfo
+  ;; "Antigravity ACP Server" 1.5.29, loadSession t, sessionCapabilities
+  ;; close/fork/list/resume/load/additionalDirectories (so resume-replay
+  ;; AND the session pager both apply), promptCapabilities
+  ;; image/audio/embeddedContext, mcpCapabilities http t, auth logout,
+  ;; and `_meta.antigravity' (tier, systemPrompt.append, autoReview) — a
+  ;; vendor extension this client does not read.  authMethods answered
+  ;; THREE: oauth-personal ("Continue with Google"), gemini-api-key
+  ;; ("Use an API key with Gemini Developer API") and agent-platform
+  ;; (Vertex/ADC), and the CLI exposes its own terminal-auth flag
+  ;; (`agy acp --login'), the same shape as `opencode acp --login'.
+  ;; AUTH is out-of-band, the CodeBuddy/Cline law: `agy login' once
+  ;; outside Emacs.  MEASURED: an unauthenticated `session/new' answers
+  ;; JSON-RPC -32000 "Authentication required" — a loud failure the
+  ;; failure-text path renders, never a silent hang — and a
+  ;; GEMINI_API_KEY in the spawn environment did NOT satisfy the
+  ;; gemini-api-key method on its own, so the key passes through for
+  ;; configs that read it while the CLI's own login stays the real
+  ;; activation.  `session/new' params: the server wants `mcpServers'
+  ;; as an ARRAY when that key is present (an object answers a Go
+  ;; unmarshal error), but `acp-make-session-new-request' sends `cwd'
+  ;; only, so nothing here has to touch that.  NO model pin:
+  ;; `initialize' advertises no configOptions at all — model choice is
+  ;; the CLI's own `--model' flag per session, not an ACP config option,
+  ;; so there is nothing for `agent-org-set-session-model' to drive and
+  ;; the account default is the honest start.
+  (list :id 'antigravity
+        :name "Antigravity"
+        :command '("agy" "acp")
+        :environment #'agent-org-antigravity-environment))
   "List of supported ACP providers.
 Each entry is a plist; see `agent-org-providers.el' commentary."
   :type '(repeat sexp)
@@ -345,6 +381,7 @@ live on that path from this package -- until then the claim is untested."
                  (const :tag "Gemini" gemini)
                  (const :tag "Kilo" kilo)
                  (const :tag "Devin" devin)
+                 (const :tag "Antigravity" antigravity)
                  (symbol :tag "Other provider id"))
   :group 'agent-org)
 
@@ -492,6 +529,21 @@ A machine with no browser can carry that login file instead: export
 DEVIN_CREDENTIALS_TOML and it is placed before the spawn."
   (interactive)
   (agent-org-start 'devin))
+
+;;;###autoload
+(defun agent-org-antigravity-start-agent ()
+  "Start an interactive Google Antigravity agent-org chat.
+Antigravity's CLI (`agy' on this machine's channel) serves ACP as the
+`agy acp' subcommand — verified live on 1.5.29: initialize answered
+protocolVersion 1 with session fork/list/resume/load support.  Authenticate
+once outside Emacs with `agy login' (Google account), or the terminal-auth
+flag `agy acp --login' — an unauthenticated session/new fails loudly with
+\"Authentication required\", and a GEMINI_API_KEY in the environment does
+not satisfy the gemini-api-key method on its own.  The CLI's `--model'
+flag is per-session; `agent-org-set-session-model' has no ACP config
+option to drive here, so the chat opens on the account default."
+  (interactive)
+  (agent-org-start 'antigravity))
 
 (defun agent-org--env-value (var)
   "The value of environment VAR, or nil when unset OR empty.
@@ -737,6 +789,20 @@ starts the process only after it returns."
     (when model
       (setq out (cons (format "DEVIN_MODEL=%s" model) out)))
     (nreverse out)))
+
+(defun agent-org-antigravity-environment ()
+  "Return environment variables for the Antigravity ACP client.
+Antigravity keeps its own credential store (`agy login', or the
+terminal-auth flag `agy acp --login'), so nothing is exported and this
+returns nil by default — the CodeBuddy/Cline law.  GEMINI_API_KEY is
+passed through when the environment has it, for the gemini-api-key auth
+method the `initialize' answer advertises; MEASURED 2026-12-16 on
+1.5.29, the key alone did not satisfy `session/new' (the server still
+answers \"Authentication required\"), so the pass-through is for
+configs that read it, not the activation: the CLI's own login is."
+  (let ((key (agent-org--env-value "GEMINI_API_KEY")))
+    (when key
+      (list (format "GEMINI_API_KEY=%s" key)))))
 
 (provide 'agent-org-providers)
 ;;; agent-org-providers.el ends here

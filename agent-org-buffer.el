@@ -1461,6 +1461,7 @@ that arrives with none."
 (declare-function agent-org-interrupt-and-resume "agent-org" ())
 (declare-function agent-org-queue-restore "agent-org" ())
 (declare-function agent-org-steer "agent-org" (&optional prompt))
+(declare-function agent-org-session-info "agent-org" ())
 
 ;;;; Status updates
 
@@ -1789,6 +1790,12 @@ rebind every buffer immediately."
     ;; queue-resume stops the turn and sends the next queued prompt at once.
     (define-key send-map (kbd "S") #'agent-org-steer)
     (define-key send-map (kbd "R") #'agent-org-interrupt-and-resume)
+    ;; the connection facts on demand (shift-I beside the lowercase-i
+    ;; interrupt verb): agent, model, session, command, cwd — the data the
+    ;; <agent-org-context> wire block used to push into every prompt,
+    ;; retrievable with a command since the block went off by default
+    ;; (Owner order 2026-12-16).
+    (define-key send-map (kbd "I") #'agent-org-session-info)
     ;; the clock display is on by default, so the key is the WAY OUT of it and
     ;; the way back -- `c' because it names the thing and sits with no queue verb
     (define-key send-map (kbd "c") #'agent-org-clock-display)

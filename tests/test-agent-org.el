@@ -290,6 +290,57 @@ environment names it."
     (should (equal (plist-get devin :environment)
                    #'agent-org-devin-environment))))
 
+(ert-deftest test-agent-org-antigravity-provider-present ()
+  "Google Antigravity serves ACP natively as the SUBCOMMAND `agy acp' —
+the channel installs the binary as `agy', and the shape is MEASURED live
+in-sandbox 2026-12-16 on CLI 1.5.29 (the exact GCS payload
+sensible-packages google-antigravity 1.5.29 packages): `initialize'
+answered protocolVersion 1 with agentInfo \"Antigravity ACP Server\"
+1.5.29, loadSession t, sessionCapabilities close/fork/list/resume/load/
+additionalDirectories (resume-replay AND the session pager both apply),
+promptCapabilities image/audio/embeddedContext, mcpCapabilities http t,
+and authMethods oauth-personal / gemini-api-key / agent-platform; the
+CLI's own terminal-auth flag is `agy acp --login', the same shape as
+`opencode acp --login'.  An unauthenticated `session/new' answers
+-32000 \"Authentication required\" — loud, not a silent hang — and the
+server wants `mcpServers' as an ARRAY when that key is present, which
+never matters here because `acp-make-session-new-request' sends `cwd'
+only.  NOTHING is pinned as a MODEL: `initialize' advertises no
+configOptions at all — model choice is the CLI's own `--model' flag,
+not an ACP config option, so there is nothing for
+`agent-org-set-session-model' to drive."
+  (let ((antigravity (agent-org--provider-spec 'antigravity)))
+    (should (equal (plist-get antigravity :name) "Antigravity"))
+    (should (equal (plist-get antigravity :command) '("agy" "acp")))
+    (should-not (plist-get antigravity :model))
+    (should (equal (plist-get antigravity :environment)
+                   #'agent-org-antigravity-environment))))
+
+(ert-deftest test-agent-org-antigravity-start-opens-antigravity ()
+  "The Antigravity entry point opens the Antigravity session, not a
+copy-pasted id."
+  (ao--capture-wire
+    (let ((buf (agent-org-antigravity-start-agent)))
+      (should (buffer-live-p buf))
+      (should (eq 'antigravity
+                  (plist-get (agent-org--session-for-buffer buf) :name)))
+      (kill-buffer buf))))
+
+(ert-deftest test-agent-org-antigravity-environment-passes-one-key ()
+  "Antigravity keeps its own login (`agy login' / `agy acp --login'), so
+nothing crosses by default; GEMINI_API_KEY is the one pass-through, for
+the gemini-api-key auth method the initialize answer advertises.  The key
+ALONE does not authenticate (measured 2026-12-16: session/new still
+answered \"Authentication required\" with it set), so this is
+pass-through for configs that read it, never the activation."
+  (let ((process-environment '("GEMINI_API_KEY=")))
+    (should-not (agent-org-antigravity-environment)))
+  (let ((process-environment '("GOOGLE_CLOUD_PROJECT=proj")))
+    (should-not (agent-org-antigravity-environment)))
+  (let ((process-environment '("GEMINI_API_KEY=key-a")))
+    (should (equal (agent-org-antigravity-environment)
+                   '("GEMINI_API_KEY=key-a")))))
+
 (ert-deftest test-agent-org-devin-passes-only-what-it-needs ()
   "Devin's environment is pass-through or nothing, like every provider here:
 WINDSURF_API_KEY (documented for Devin's cloud sessions — the local
@@ -9904,10 +9955,11 @@ list."
 
 (ert-deftest test-agent-org-context-block-can-be-switched-off ()
   "nil sends only what the user typed.
-The documented rule is that the agent receives the user's text unchanged;
-this is the escape hatch that keeps that sentence true for a person who
-does not want the client speaking for them, and the proof that the block
-is an addition and not a rewrite of the draft."
+nil has been the DEFAULT since 2026-12-16 (Owner order: STOP sending
+agent-org-context) — the agent receives the user's text unchanged, and
+the connection facts moved to `agent-org-session-info' (C-c a I).  The
+binding here is explicit so the test pins the nil behaviour itself,
+not just the default; setting t restores the wire block."
   (let ((sent nil))
     (cl-letf (((symbol-function 'acp-send-request)
                (lambda (&rest kw) (push kw sent)))
@@ -9923,6 +9975,70 @@ is an addition and not a rewrite of the draft."
           (should (= 1 (length blocks)))
           (should (equal "just me" (map-elt (car blocks) 'text))))
         (kill-buffer (car pair))))))
+
+(ert-deftest test-agent-org-context-block-off-by-default ()
+  "The DEFAULT is off: no binding at all, and the prompt is the user's
+words alone.  This is the law the Owner ordered (2026-12-16: stop
+sending agent-org-context) — the defcustom's default, pinned, because a
+default that drifts back to t would push client metadata into every
+request again and nobody would notice until an agent quotes it.
+The lookup side of the same order is
+`test-agent-org-session-info-lines-name-the-facts'."
+  (let ((sent nil))
+    (cl-letf (((symbol-function 'acp-send-request)
+               (lambda (&rest kw) (push kw sent)))
+              ((symbol-function 'acp-make-session-prompt-request)
+               (lambda (&rest a) (plist-get a :prompt))))
+      (let ((pair (ao--make-test-session "ctx-default")))
+        (with-current-buffer (car pair)
+          (agent-org-buffer-insert-prompt (car pair))
+          (ao--type "only me by default")
+          (agent-org-send))
+        (let ((blocks (car (ao--sent-blocks sent))))
+          (should (= 1 (length blocks)))
+          (should (equal "only me by default" (map-elt (car blocks) 'text))))
+        (kill-buffer (car pair))))))
+
+(ert-deftest test-agent-org-session-info-lines-name-the-facts ()
+  "The info command retrieves everything the wire block used to carry.
+The lookup side of the Owner order (2026-12-16: stop sending
+agent-org-context, make the data retrievable): the same three facts —
+agent, model, session — in the SAME spelling a person quotes, plus the
+three only the client knows (the provider's spawn command, the cwd, and
+a pin when the provider pins one).  The facts are built through the
+same `agent-org--context-facts' the block uses, so the block and the
+command can never drift apart."
+  (ao--capture-wire
+    (ao--wire-prompt-texts
+      (let ((buf (ao--chat-on-model "minimax/MiniMax-M3" "MiniMax M3"
+                                    "7c1f-abc")))
+        (with-current-buffer buf
+          (agent-org-buffer-insert-prompt buf)
+          (ao--type "hi")
+          (agent-org-send))
+        (let* ((session (agent-org--session-for-buffer buf))
+               (lines (agent-org--session-info-lines session buf))
+               (cwd-line (seq-find (lambda (l)
+                                     (string-prefix-p "cwd: " l))
+                                   lines)))
+          (should (equal '("agent: Qoder (qoder)"
+                           "model: MiniMax M3 (minimax/MiniMax-M3)"
+                           "session: 7c1f-abc"
+                           "command: qoder --acp")
+                         (seq-remove
+                          (lambda (l) (string-prefix-p "cwd: " l)) lines)))
+          ;; the cwd is the test-run's working directory; pin that the LINE
+          ;; is there, not the machine-specific value
+          (should (and cwd-line (> (length cwd-line) 5))))
+        (kill-buffer buf)))))
+
+(ert-deftest test-agent-org-session-info-is-bound-in-the-mode-map ()
+  "C-c a I is the retrieval key: shift-I beside the lowercase-i interrupt
+verb.  The keymap test family pins bindings through the real map
+objects (a reload refills the same keymap), so this is the same proof
+shape the other C-c a bindings use."
+  (should (eq (lookup-key agent-org-mode-map (kbd "C-c a I"))
+              #'agent-org-session-info)))
 
 (ert-deftest test-agent-org-context-block-drops-the-model-line-without-a-model ()
   "An agent that advertises no model option gets a block with no model line.

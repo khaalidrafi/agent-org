@@ -190,6 +190,48 @@ duplicates (main's later-dated DEVIN_API_KEY-era Devin definitions)
 were dropped in 6a2e8d2, and both branches now point at 6a2e8d2 — one
 history, =ai/main= the trunk.
 
+* Antigravity provider + context OFF + session info (added 2026-12-16)
+
+Three Owner orders in one unit (Discord, 2026-12-16): agent-org needs
+antigravity support NOW; STOP sending =agent-org-context=; make all that
+data retrievable with Emacs commands.
+
+** DONE Antigravity =agy acp= provider — live-probed, not docs-read
+
+Closed 2026-12-16.  The channel's =google-antigravity= 1.5.29 payload was
+downloaded in-sandbox and driven over stdio with NO prompt (zero spend):
+=initialize= answered protocolVersion 1, agentInfo "Antigravity ACP
+Server" 1.5.29, loadSession t, sessionCapabilities
+close/fork/list/resume/load/additionalDirectories (resume-replay AND the
+session pager apply), promptCapabilities image/audio/embeddedContext,
+mcpCapabilities http t, and authMethods oauth-personal / gemini-api-key /
+agent-platform.  Two honest measurements: an unauthenticated
+=session/new= answers -32000 "Authentication required" (loud — the
+failure-text path renders it), and GEMINI_API_KEY set in the spawn
+environment did NOT satisfy it, so auth is out-of-band (=agy login= or
+the CLI's own terminal-auth flag =agy acp --login=, the opencode shape).
+=session/new='s =mcpServers= must be an ARRAY when present (Go unmarshal
+error on an object) — irrelevant here: =acp-make-session-new-request=
+sends =cwd= only.  NO model pin: =initialize= advertises no
+configOptions at all (model choice is the CLI's own =--model= flag, not
+an ACP config option).  Entry: =:command '("agy" "acp")= (the channel
+installs the binary as =agy=), GEMINI_API_KEY pass-through-or-nothing,
+=C-c a= family entry =agent-org-antigravity-start-agent=.  Smoke script:
+=scripts/agy_acp_smoke.py= (kept; no prompt sent, nothing spent).
+
+** DONE =agent-org-context= OFF by default; the facts on demand
+
+Closed 2026-12-16.  =agent-org-send-session-context= default flipped to
+nil — prompts carry ONLY what the user typed.  The retrieval side:
+=agent-org-session-info= (C-c a I, shift-I beside the lowercase-i
+interrupt verb) shows the same three facts the block carried — agent,
+model, session, in the SAME spelling, built through the SAME
+=agent-org--context-facts= so block and command cannot drift apart —
+plus command, cwd and pin.  Facts absent from the connection are absent
+from the display (the =model: unknown= law).  Setting the defcustom t
+restores the wire block with its model-change alert; every
+context-block test binds it explicitly, so the suite pins BOTH laws.
+
 * Latent bugs this surfaced
 
 ** TODO Read =agent-org--failure-text= (agent-org.el) and its six call sites

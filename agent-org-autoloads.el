@@ -118,6 +118,14 @@ Use this to move a `opencode acp' session between the models it fronts,
 MiniMax included; `agent-org-providers' pins one per provider instead.
 
 (fn MODEL)" t)
+(autoload 'agent-org-session-info "agent-org" "\
+Show this chat's connection facts: agent, model, session, command, cwd.
+The data the <agent-org-context> wire block used to push into every
+prompt, retrievable ON DEMAND instead (Owner order 2026-12-16: stop
+sending agent-org-context; make the data retrievable with Emacs
+commands).  Bound to C-c a I in every agent-org chat buffer.  The facts
+absent from the connection are absent from the display — an agent that
+reports no model shows no model line, never `model: unknown'." t)
 (autoload 'agent-org-send "agent-org" "\
 Send what is typed in the live `* PROMPT' box to the agent.
 Idle, the draft becomes a frozen exchange heading above the box and goes
@@ -473,6 +481,17 @@ JetBrains and Xcode spawn); authenticate once outside Emacs with
 (WINDSURF_API_KEY serves Devin's cloud sessions, not local ACP).
 A machine with no browser can carry that login file instead: export
 DEVIN_CREDENTIALS_TOML and it is placed before the spawn." t)
+(autoload 'agent-org-antigravity-start-agent "agent-org-providers" "\
+Start an interactive Google Antigravity agent-org chat.
+Antigravity's CLI (`agy' on this machine's channel) serves ACP as the
+`agy acp' subcommand — verified live on 1.5.29: initialize answered
+protocolVersion 1 with session fork/list/resume/load support.  Authenticate
+once outside Emacs with `agy login' (Google account), or the terminal-auth
+flag `agy acp --login' — an unauthenticated session/new fails loudly with
+\"Authentication required\", and a GEMINI_API_KEY in the environment does
+not satisfy the gemini-api-key method on its own.  The CLI's `--model'
+flag is per-session; `agent-org-set-session-model' has no ACP config
+option to drive here, so the chat opens on the account default." t)
 (register-definition-prefixes "agent-org-providers" '("agent-org-"))
 
 
